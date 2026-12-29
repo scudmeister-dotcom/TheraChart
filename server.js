@@ -624,6 +624,21 @@ function graftPushedState(pushed, user) {
   const othersOf = (k) => (out[k] || []).filter((r) => clinicOf(r) !== cid);
   if (!store.canEditSchedule(user)) out.appointments = othersOf("appointments").concat(mineOf("appointments"));
 
+  /* The activity log is append-only: a push adds rows and never removes or
+     rewrites one. A device short on storage keeps only its recent rows, and
+     replacing the clinic's log with that would erase the rest for everyone.
+     Same 2,000-row ceiling the store keeps. */
+  {
+    const seen = new Map();
+    for (const e of [...mineOf("audit"), ...(out.audit || []).filter((r) => clinicOf(r) === cid)]) {
+      if (!e) continue;
+      const key = `${e.time || ""}|${e.userId || ""}|${e.action || ""}|${e.detail || ""}`;
+      if (!seen.has(key)) seen.set(key, e);
+    }
+    const rows = [...seen.values()].sort((a, b) => ((a.time || "") < (b.time || "") ? -1 : (a.time || "") > (b.time || "") ? 1 : 0));
+    out.audit = othersOf("audit").concat(rows.slice(-2000));
+  }
+
   /* Schedule requests: start from what the server holds, so a push can never
      delete one, then accept only the changes this person may make — a new
      pending request of their own, withdrawing their own, or (admin / front
@@ -2449,7 +2464,12 @@ const server = http.createServer(async (req, res) => {
         !isClientAsset(file.split(path.sep).join("/"))) {
       res.writeHead(404); return res.end("Not found");
     }
-    res.writeHead(200, { "content-type": MIME[path.extname(full)] || "application/octet-stream" });
+    const ext = path.extname(full).toLowerCase();
+    const headers = { "content-type": MIME[ext] || "application/octet-stream" };
+    if (ext === ".html" || ext === ".js" || ext === ".css" || ext === ".webmanifest") {
+      headers["cache-control"] = "no-cache";
+    }
+    res.writeHead(200, headers);
     const stream = fs.createReadStream(full);
     stream.on("error", () => { try { res.destroy(); } catch { } });
     stream.pipe(res);

@@ -232,6 +232,8 @@ test.describe("the dictation language pairing", () => {
 
   test("an admin can set the clinic's pairing from the facility screen", async ({ page }) => {
     await signIn(page, "grace@therachart.demo");
+    // the tests above leave this clinic on Cebuano if their save got out in time
+    await page.evaluate(() => window.TheraStore.updateSettings({ dictationLang: "fil-PH" }, window.TheraStore.currentUser()));
     await page.goto("/#/facility");
     const sel = page.locator("#st-lang");
     await sel.waitFor({ state: "visible" });

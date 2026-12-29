@@ -504,4 +504,33 @@ test.describe("dictation paused", () => {
     await page.locator('[data-qjump="drafts"]').click();
     await expect(page.locator('[data-qfold="drafts"]')).toHaveAttribute("aria-expanded", "true");
   });
+  test("the dashboard reminds whoever bills about visits not billed yet", async ({ page }) => {
+    // a therapist bills nothing, so is never told to
+    await signIn(page, "maria@therachart.demo");
+    await expect(page.locator('[data-qkey="billing-unbilled"]')).toHaveCount(0);
+
+    await signIn(page, "grace@therachart.demo");
+    const unbilled = await page.evaluate(() => {
+      const S = window.TheraStore;
+      return S.documents().filter((d) => d.status === "signed" && !S.visitCharges(d).length).map((d) => d.id);
+    });
+    expect(unbilled.length).toBeGreaterThan(0);
+    const item = page.locator('[data-qkey="billing-unbilled"]');
+    await expect(item).toContainText(`${unbilled.length} visit${unbilled.length > 1 ? "s" : ""} not billed yet`);
+
+    // it opens Visit time on exactly those visits, whatever their date
+    await item.locator(".q-row").click();
+    await expect(page).toHaveURL(/#\/visit-time$/);
+    await expect(page.locator('[data-vtshow="unbilled"]')).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator('[data-vtrange="all"]')).toHaveClass(/\bon\b/);
+    for (const id of unbilled) await expect(page.locator(`[data-vtopen="${id}"]`)).toBeVisible();
+
+    // once they are billed, the reminder goes
+    await page.evaluate((ids) => {
+      const S = window.TheraStore;
+      ids.forEach((id) => S.setVisitCharges(id, [{ code: "PT02", units: 1, price: 850 }], S.currentUser()));
+    }, unbilled);
+    await page.goto("/#/dashboard");
+    await expect(page.locator('[data-qkey="billing-unbilled"]')).toHaveCount(0);
+  });
 });
