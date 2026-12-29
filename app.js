@@ -208,6 +208,474 @@
     return dismiss;
   }
 
+  /* ---- Focused full-screen text editor overlay (mobile auto-open on tap + desktop expand button) ---- */
+  function autoSizeNoteTa(t) {
+    if (!t || t.tagName !== "TEXTAREA") return;
+    t.style.height = "auto";
+    const h = Math.max(84, Math.min(t.scrollHeight + 2, 260));
+    t.style.height = h + "px";
+  }
+
+  /* Shared viewport framing + mobile keyboard-dismiss auto-close for focus overlays.
+     On phones, when the user dismisses the on-screen keyboard (iOS Done/swipe or
+     Android Back), the overlay closes cleanly instead of stretching to full height. */
+  function bindFocusOverlayChrome(backdrop, card, close, { readOnly = false } = {}) {
+    let lastCardTouch = 0;
+    let kbWasOpen = false;
+    let blurTimer = null;
+    const markTouch = () => { lastCardTouch = Date.now(); };
+    card.addEventListener("pointerdown", markTouch, true);
+    card.addEventListener("touchstart", markTouch, { capture: true, passive: true });
+
+    const syncViewport = () => {
+      const vv = window.visualViewport;
+      if (vv && window.innerWidth <= 720) {
+        const shrink = window.innerHeight - vv.height;
+        if (shrink > 120) kbWasOpen = true;
+        if (!readOnly && kbWasOpen && shrink < 80 && (Date.now() - lastCardTouch > 350)) {
+          close();
+          return;
+        }
+        backdrop.style.top = vv.offsetTop + "px";
+        backdrop.style.left = vv.offsetLeft + "px";
+        backdrop.style.width = vv.width + "px";
+        backdrop.style.height = vv.height + "px";
+      } else {
+        backdrop.style.top = "";
+        backdrop.style.left = "";
+        backdrop.style.width = "";
+        backdrop.style.height = "";
+      }
+    };
+    syncViewport();
+
+    const onFocusOut = () => {
+      if (readOnly || window.innerWidth > 720) return;
+      clearTimeout(blurTimer);
+      blurTimer = setTimeout(() => {
+        if (Date.now() - lastCardTouch < 380) return;
+        const active = document.activeElement;
+        if (!active || !card.contains(active)) close();
+      }, 100);
+    };
+    card.addEventListener("focusout", onFocusOut);
+
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener("resize", syncViewport);
+      window.visualViewport.addEventListener("scroll", syncViewport);
+    }
+
+    let downOnBackdrop = false;
+    backdrop.addEventListener("pointerdown", (e) => { downOnBackdrop = (e.target === backdrop); });
+    backdrop.addEventListener("click", (e) => { if (e.target === backdrop && downOnBackdrop) close(); });
+
+    return () => {
+      clearTimeout(blurTimer);
+      card.removeEventListener("pointerdown", markTouch, true);
+      card.removeEventListener("touchstart", markTouch, true);
+      card.removeEventListener("focusout", onFocusOut);
+      if (window.visualViewport) {
+        window.visualViewport.removeEventListener("resize", syncViewport);
+        window.visualViewport.removeEventListener("scroll", syncViewport);
+      }
+    };
+  }
+
+  function openFocusEditor(sourceTa, opts = {}) {
+    if (!sourceTa || document.getElementById("focusEdBackdrop")) return;
+    const readOnly = !!(opts.readOnly || sourceTa.disabled || sourceTa.readOnly);
+    const title = opts.title || sourceTa.getAttribute("aria-label") || "Edit note";
+    const actionLabel = readOnly ? "" : (opts.actionLabel || "");
+    const hint = opts.hint || (readOnly ? "Read-only — tap outside or Close to return" : "Saved automatically · Tap outside to return");
+
+    const backdrop = document.createElement("div");
+    backdrop.id = "focusEdBackdrop";
+    backdrop.className = "focus-ed-backdrop";
+    backdrop.setAttribute("role", "dialog");
+    backdrop.setAttribute("aria-modal", "true");
+    backdrop.setAttribute("aria-label", title);
+    backdrop.innerHTML = `
+      <div class="focus-ed-card">
+        <div class="focus-ed-head">
+          <div class="focus-ed-title">
+            <b>${esc(title)}</b>
+            <span class="focus-ed-sub">${readOnly ? "Tap outside to return" : "Tap outside or Done to return"}</span>
+          </div>
+          <button class="btn small" id="focusEdDone" type="button">${readOnly ? "Close" : "Done"}</button>
+        </div>
+        <textarea class="focus-ed-ta" id="focusEdTa" placeholder="${esc(sourceTa.placeholder || "")}"${readOnly ? " readonly" : ""}></textarea>
+        <div class="focus-ed-status" id="focusEdStatus" aria-live="polite" hidden></div>
+        <div class="focus-ed-foot">
+          <span class="focus-ed-meta" id="focusEdMeta"></span>
+          ${actionLabel ? `<button class="btn small primary" id="focusEdAct" type="button">${esc(actionLabel)}</button>` : ""}
+        </div>
+      </div>`;
+
+    document.body.appendChild(backdrop);
+    document.body.classList.add("focus-ed-open");
+
+    const card = backdrop.querySelector(".focus-ed-card");
+    const edTa = backdrop.querySelector("#focusEdTa");
+    const metaEl = backdrop.querySelector("#focusEdMeta");
+    const statusEl = backdrop.querySelector("#focusEdStatus");
+    const doneBtn = backdrop.querySelector("#focusEdDone");
+    const actBtn = backdrop.querySelector("#focusEdAct");
+    edTa.value = sourceTa.value || "";
+
+    const updateMeta = () => {
+      const txt = edTa.value.trim();
+      const words = txt ? txt.split(/\s+/).length : 0;
+      metaEl.textContent = readOnly
+        ? `${words} word${words === 1 ? "" : "s"} · Read-only`
+        : (words ? `${words} word${words === 1 ? "" : "s"} · ${hint}` : hint);
+    };
+    updateMeta();
+
+    const setStatus = (msg) => {
+      if (!msg) { statusEl.hidden = true; statusEl.textContent = ""; return; }
+      statusEl.textContent = msg;
+      statusEl.hidden = false;
+    };
+
+    const syncToSource = () => {
+      if (readOnly) return;
+      sourceTa.value = edTa.value;
+      sourceTa.dispatchEvent(new Event("input", { bubbles: true }));
+      updateMeta();
+    };
+    edTa.addEventListener("input", syncToSource);
+
+    let closed = false;
+    let cleanupChrome = () => {};
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      if (!readOnly && sourceTa.value !== edTa.value) syncToSource();
+      edTa.blur();
+      cleanupChrome();
+      document.removeEventListener("keydown", onKey, true);
+      backdrop.remove();
+      document.body.classList.remove("focus-ed-open");
+      if (sourceTa.matches && sourceTa.matches("textarea[data-field]")) autoSizeNoteTa(sourceTa);
+    };
+    cleanupChrome = bindFocusOverlayChrome(backdrop, card, close, { readOnly });
+
+    const triggerAction = () => {
+      if (!opts.onAction) return;
+      if (!readOnly) syncToSource();
+      opts.onAction(edTa.value, {
+        setStatus,
+        clear: () => {
+          edTa.value = "";
+          sourceTa.value = "";
+          sourceTa.dispatchEvent(new Event("input", { bubbles: true }));
+          updateMeta();
+          edTa.focus();
+        },
+        close,
+      });
+    };
+
+    const onKey = (e) => {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); return; }
+      if (opts.onAction && (e.metaKey || e.ctrlKey) && e.key === "Enter") {
+        e.preventDefault();
+        triggerAction();
+      }
+    };
+    document.addEventListener("keydown", onKey, true);
+
+    doneBtn.addEventListener("click", close);
+    if (actBtn) actBtn.addEventListener("click", triggerAction);
+
+    // Focus synchronously inside the tap gesture so iOS Safari opens the keyboard immediately
+    if (!readOnly) {
+      sourceTa.blur();
+      edTa.focus();
+      try { edTa.setSelectionRange(edTa.value.length, edTa.value.length); } catch (_) { }
+    } else {
+      doneBtn.focus();
+    }
+  }
+
+  /* Pure live preview of what the parser will extract from a finding row
+     (body areas, readings, outcome scores, target note section). */
+  function previewFindingChips(doc, text) {
+    const lines = String(text || "").split("\n").map((l) => l.trim()).filter(Boolean);
+    if (!lines.length) return [];
+    const seen = new Set();
+    const chips = [];
+    const push = (cls, label) => {
+      const k = `${cls}:${label}`;
+      if (seen.has(k)) return;
+      seen.add(k);
+      chips.push({ cls, label });
+    };
+    for (const line of lines) {
+      try {
+        const parsed = PR.parseUtterance(line);
+        if (!parsed || !parsed.text) continue;
+        const meas = parsed.measurements || {};
+        for (const k of MEASUREMENT_KEYS) {
+          for (const m of (meas[k] || [])) push("meas", readingLabel(k, m));
+        }
+        for (const o of (CL.extractOutcomes(parsed.text) || [])) {
+          const t = CL.findTool(o.toolId);
+          if (t) push("meas", `${t.name} ${o.score}${t.unit}`);
+        }
+        const nMeas = MEASUREMENT_KEYS.reduce((s, k) => s + ((meas[k] || []).length), 0);
+        const clinician = PR.guessSpeaker(parsed.text) === "clinician";
+        const sec = PR.classifyUtterance(parsed.text, parsed, meas);
+        const notComplaint = ["reason", "precautions", "pmh", "assessment"].includes(sec);
+        for (const m of (parsed.mentions || [])) {
+          if ((nMeas || clinician || notComplaint) && m.summary && m.summary.startsWith("Mentioned this area")) continue;
+          push("pin", `${m.side ? cap(m.side) + " " : ""}${m.part}`);
+        }
+        if (sec && fieldLabel(doc.type, sec)) push("sec", `→ ${fieldLabel(doc.type, sec)}`);
+      } catch (_) { /* preview is best-effort */ }
+    }
+    return chips;
+  }
+
+  /* Specialized multi-row "Add findings" composer shared consistently across
+     mobile (auto-opens on tap) and desktop ("Add multiple" button). Each row
+     can hold one or multiple findings, previews live parsed pins/readings, and
+     shows already-filed entries right below for instant review & undo. */
+  function openFindingsEditor(doc, user, dstate, sourceTa) {
+    if (!sourceTa || document.getElementById("focusEdBackdrop")) return;
+    const backdrop = document.createElement("div");
+    backdrop.id = "focusEdBackdrop";
+    backdrop.className = "focus-ed-backdrop";
+    backdrop.setAttribute("role", "dialog");
+    backdrop.setAttribute("aria-modal", "true");
+    backdrop.setAttribute("aria-label", "Add findings");
+
+    const seedLines = (sourceTa.value || "").split("\n").map((l) => l.trim()).filter(Boolean);
+    const rowsData = seedLines.length ? seedLines : [""];
+
+    backdrop.innerHTML = `
+      <div class="focus-ed-card findings-ed-card">
+        <div class="focus-ed-head">
+          <div class="focus-ed-title">
+            <div class="fe-head-line"><b>Add findings</b><span class="chip muted" id="feNoteCount"></span></div>
+            <span class="focus-ed-sub">Put one or several findings in each row — parsed live to body map, readings &amp; sections</span>
+          </div>
+          <button class="btn small" id="focusEdDone" type="button">Done</button>
+        </div>
+        <div class="fe-scroll" id="feScroll">
+          <div class="fe-rows" id="feRows"></div>
+          <div class="fe-existing" id="feExisting" hidden></div>
+        </div>
+        <div class="focus-ed-status" id="focusEdStatus" aria-live="polite" hidden></div>
+        <div class="focus-ed-foot fe-foot">
+          <button class="btn small" id="feAddRow" type="button">＋ Another row</button>
+          <span class="focus-ed-meta" id="focusEdMeta"></span>
+          <button class="btn small primary" id="feSubmit" type="button">＋ Add finding</button>
+        </div>
+      </div>`;
+
+    document.body.appendChild(backdrop);
+    document.body.classList.add("focus-ed-open");
+
+    const card = backdrop.querySelector(".focus-ed-card");
+    const rowsHost = backdrop.querySelector("#feRows");
+    const existingHost = backdrop.querySelector("#feExisting");
+    const countChip = backdrop.querySelector("#feNoteCount");
+    const statusEl = backdrop.querySelector("#focusEdStatus");
+    const metaEl = backdrop.querySelector("#focusEdMeta");
+    const addRowBtn = backdrop.querySelector("#feAddRow");
+    const submitBtn = backdrop.querySelector("#feSubmit");
+    const doneBtn = backdrop.querySelector("#focusEdDone");
+
+    const setStatus = (msg) => {
+      if (!msg) { statusEl.hidden = true; statusEl.textContent = ""; return; }
+      statusEl.textContent = msg;
+      statusEl.hidden = false;
+    };
+
+    const getRowValues = () => [...rowsHost.querySelectorAll(".fe-row-ta")].map((el) => el.value);
+
+    const syncDraftToSource = () => {
+      const joined = getRowValues().map((v) => v.trim()).filter(Boolean).join("\n");
+      sourceTa.value = joined;
+      sourceTa.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+
+    const updateSummary = () => {
+      const vals = getRowValues();
+      const nonEmptyLines = vals.flatMap((v) => v.split("\n").map((l) => l.trim()).filter(Boolean));
+      const n = nonEmptyLines.length;
+      submitBtn.textContent = n > 1 ? `＋ Add ${n} findings` : "＋ Add finding";
+      submitBtn.disabled = n === 0;
+      metaEl.textContent = n
+        ? `${n} finding${n === 1 ? "" : "s"} ready`
+        : "Type findings above";
+    };
+
+    const autoFitRow = (ta) => {
+      ta.style.height = "auto";
+      ta.style.height = Math.max(54, Math.min(ta.scrollHeight + 2, 160)) + "px";
+    };
+
+    const renderExisting = () => {
+      const t = (doc.data && doc.data.transcript) || [];
+      countChip.textContent = `${t.length} on note`;
+      if (!t.length) { existingHost.hidden = true; existingHost.innerHTML = ""; return; }
+      existingHost.hidden = false;
+      const pts = (doc.data && doc.data.mapPoints) || [];
+      existingHost.innerHTML = `
+        <div class="fe-ex-head">Already on this note (${t.length})</div>
+        <div class="fe-ex-list">${t.map((u, i) => {
+          const pins = pts.filter((pt) => pt.notes.some((x) => x.uttId === i))
+            .map((pt) => `<span class="fe-chip pin">${esc(`${pt.side ? cap(pt.side) + " " : ""}${pt.part}`)}</span>`);
+          const readings = MEASUREMENT_KEYS.flatMap((k) => (doc.data[k] || []).filter((m) => m.uttId === i)
+            .map((m) => `<span class="fe-chip meas">${esc(readingLabel(k, m))}</span>`));
+          const fields = [...new Set(((u.filed || {}).text || []).map((x) => x.field))]
+            .map((f) => `<span class="fe-chip sec">→ ${esc(fieldLabel(doc.type, f))}</span>`);
+          const tags = [...pins, ...readings, ...fields].join("");
+          return `<div class="fe-ex-item">
+            <span class="fe-ex-num">${i + 1}</span>
+            <div class="fe-ex-main">
+              <div class="fe-ex-text">${esc(u.text)}</div>
+              ${tags ? `<div class="fe-preview">${tags}</div>` : ""}
+            </div>
+            <button class="icon-btn fe-ex-del" type="button" data-fe-del="${i}" title="Remove this finding" aria-label="Remove finding ${i + 1}">✕</button>
+          </div>`;
+        }).join("")}</div>`;
+      existingHost.querySelectorAll("[data-fe-del]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          deleteEntry(doc, user, Number(btn.dataset.feDel), dstate);
+          renderExisting();
+          setStatus("Removed finding from note.");
+        });
+      });
+    };
+
+    const renumberRows = () => {
+      const items = [...rowsHost.querySelectorAll(".fe-row")];
+      items.forEach((row, idx) => {
+        const num = row.querySelector(".fe-num");
+        if (num) num.textContent = String(idx + 1);
+        const del = row.querySelector(".fe-row-del");
+        if (del) del.hidden = items.length <= 1;
+      });
+    };
+
+    const appendRow = (initialText = "", { focus = false } = {}) => {
+      const idx = rowsHost.querySelectorAll(".fe-row").length;
+      const row = document.createElement("div");
+      row.className = "fe-row";
+      const placeholders = [
+        "e.g. Left knee pain 6/10, worse on stairs; flexion 110 deg",
+        "e.g. Right shoulder abduction 145 deg, painful arc at 90 deg",
+        "e.g. Tolerated quad sets and wall slides without flare-up",
+      ];
+      row.innerHTML = `
+        <span class="fe-num">${idx + 1}</span>
+        <div class="fe-row-body">
+          <textarea class="fe-row-ta" rows="2" placeholder="${placeholders[idx % placeholders.length]}"></textarea>
+          <div class="fe-preview" hidden></div>
+        </div>
+        <button class="icon-btn fe-row-del" type="button" title="Remove row" aria-label="Remove row">✕</button>`;
+      rowsHost.appendChild(row);
+      const ta = row.querySelector(".fe-row-ta");
+      const prev = row.querySelector(".fe-preview");
+      const del = row.querySelector(".fe-row-del");
+      ta.value = initialText;
+
+      const updatePreview = () => {
+        const chips = previewFindingChips(doc, ta.value);
+        if (!chips.length) { prev.hidden = true; prev.innerHTML = ""; }
+        else {
+          prev.hidden = false;
+          prev.innerHTML = chips.map((c) => `<span class="fe-chip ${c.cls}">${esc(c.label)}</span>`).join("");
+        }
+      };
+
+      ta.addEventListener("input", () => {
+        autoFitRow(ta);
+        updatePreview();
+        updateSummary();
+        syncDraftToSource();
+      });
+      ta.addEventListener("keydown", (e) => {
+        if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+          e.preventDefault();
+          submitAll();
+        }
+      });
+      del.addEventListener("click", () => {
+        row.remove();
+        renumberRows();
+        updateSummary();
+        syncDraftToSource();
+        const lastTa = rowsHost.querySelector(".fe-row:last-child .fe-row-ta");
+        if (lastTa) lastTa.focus();
+      });
+
+      renumberRows();
+      autoFitRow(ta);
+      updatePreview();
+      updateSummary();
+      if (focus) {
+        ta.focus();
+        try { ta.setSelectionRange(ta.value.length, ta.value.length); } catch (_) { }
+        row.scrollIntoView({ block: "nearest" });
+      }
+      return ta;
+    };
+
+    const submitAll = () => {
+      const lines = getRowValues().flatMap((v) => v.split("\n").map((l) => l.trim()).filter(Boolean));
+      if (!lines.length) { setStatus("Type at least one finding first."); return; }
+      lines.forEach((line) => routeUtterance(doc, user, line, dstate));
+      const log = document.getElementById("routeLog");
+      if (log && lines.length > 1) log.textContent = `Added ${lines.length} findings — one per line.`;
+      sourceTa.value = "";
+      sourceTa.dispatchEvent(new Event("input", { bubbles: true }));
+      rowsHost.innerHTML = "";
+      const freshTa = appendRow("", { focus: true });
+      renderExisting();
+      setStatus(lines.length === 1
+        ? ((log && log.textContent) || "Finding added to note.")
+        : `Added ${lines.length} findings to this note.`);
+      if (freshTa) freshTa.focus();
+    };
+
+    let closed = false;
+    let cleanupChrome = () => {};
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      syncDraftToSource();
+      if (document.activeElement && card.contains(document.activeElement)) document.activeElement.blur();
+      cleanupChrome();
+      document.removeEventListener("keydown", onKey, true);
+      backdrop.remove();
+      document.body.classList.remove("focus-ed-open");
+    };
+    cleanupChrome = bindFocusOverlayChrome(backdrop, card, close, { readOnly: false });
+
+    const onKey = (e) => {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); }
+    };
+    document.addEventListener("keydown", onKey, true);
+
+    addRowBtn.addEventListener("click", () => appendRow("", { focus: true }));
+    submitBtn.addEventListener("click", submitAll);
+    doneBtn.addEventListener("click", close);
+
+    // Seed initial rows and focus synchronously inside the tap gesture
+    sourceTa.blur();
+    let firstTa = null;
+    rowsData.forEach((txt, i) => {
+      const t = appendRow(txt, { focus: i === rowsData.length - 1 });
+      if (i === 0) firstTa = t;
+    });
+    renderExisting();
+    if (!rowsData.length && firstTa) firstTa.focus();
+  }
+
   /* ---- System status banner (sync errors, expired session, storage full) ---- */
   function sysBannerHtml() {
     const sy = window.TheraSync || {};
@@ -6287,7 +6755,7 @@ ${docs.map((d, i) => `<div class="${i > 0 ? "doc-break" : ""}">${docPrintHtml(d)
          reading. Empty until there is something to say. */
       return `
       <div class="field field-src-${src}" data-fieldwrap="${field}"><label>${label}
-        <span class="src-badge src-${src}" title="${esc(meta.blurb)}">${meta.mark} ${esc(meta.label)}</span>${mic}</label>
+        <span class="src-badge src-${src}" title="${esc(meta.blurb)}">${meta.mark} ${esc(meta.label)}</span>${mic}<button type="button" class="field-expand" data-fieldexpand="${field}" title="Open ${esc(label)} in larger view" aria-label="Expand ${esc(label)}">⤢</button></label>
       <textarea data-field="${field}" aria-label="${esc(label)}" rows="${rows || 3}" placeholder="${placeholder || ""}" ${editable ? "" : "disabled"}>${esc(doc.data[field] || "")}</textarea>
       ${editable && isDictatable(doc.type, field) ? `<div class="dict-check" data-fieldcheck="${field}" hidden></div>` : ""}</div>`;
     };
@@ -6429,7 +6897,7 @@ ${docs.map((d, i) => `<div class="${i > 0 ? "doc-break" : ""}">${docPrintHtml(d)
       })() : ""}
     </div>`;
     const typedBox = (primary) => primary ? `<div class="typed-dictation typed-primary findings-box">
-      <label for="typedDictation">Add findings</label>
+      <div class="findings-label-row"><label for="typedDictation">Add findings</label><button type="button" class="field-expand labelled" id="typedDictationExpand" title="Open multi-row findings composer" aria-label="Open multi-row findings composer">⤢ Add multiple</button></div>
       <p class="typed-why">Type a finding and press <kbd>Enter</kbd> — it's added straight away. Readings go to the table, the text to the right section, and body areas are pinned on the map.</p>
       <div class="finding-input">
         <textarea id="typedDictation" rows="1" enterkeyhint="enter" autocomplete="off"
@@ -6709,9 +7177,16 @@ ${carryNote}
         <div class="print-muted">${esc(S.patientName(p))} · DOB ${esc(p.dob)}</div>${docPrintHtml(fresh, { includeGoals: true })}`);
     });
 
-    // autosave draft fields
-    if (editable) {
-      view.querySelectorAll("textarea[data-field]").forEach((t) => {
+    // autosave + auto-grow + mobile tap-to-expand on narrative fields
+    view.querySelectorAll("textarea[data-field]").forEach((t) => {
+      autoSizeNoteTa(t);
+      const openExpanded = () => openFocusEditor(t, {
+        title: t.getAttribute("aria-label") || t.dataset.field,
+        readOnly: !editable,
+      });
+      const expBtn = view.querySelector(`[data-fieldexpand="${t.dataset.field}"]`);
+      if (expBtn) expBtn.addEventListener("click", openExpanded);
+      if (editable) {
         t.addEventListener("input", () => {
           /* Typed in by hand from here on. The cleanup pass reads this and
              stops pre-ticking the field, so running a review never quietly
@@ -6719,8 +7194,14 @@ ${carryNote}
           markAiFilled(doc, t.dataset.field, false);
           S.updateDocData(doc.id, { [t.dataset.field]: t.value, aiFilled: doc.data.aiFilled }, user);
           renderFieldGuide(doc);
+          autoSizeNoteTa(t);
         });
-      });
+        t.addEventListener("click", (e) => {
+          if (window.innerWidth <= 720 && e.isTrusted) openExpanded();
+        });
+      }
+    });
+    if (editable) {
       bindMeasurementEditor(doc, user);
       bindTimeEditor(doc, user);
       bindOutcomeEditor(doc, user);
@@ -6779,6 +7260,17 @@ ${carryNote}
       }
       const typedAdd = document.getElementById("typedDictationAdd");
       if (typed && typedAdd) typedAdd.addEventListener("click", submitTyped);
+      const openFindingsExpanded = () => {
+        if (!typed) return;
+        openFindingsEditor(doc, user, dstate, typed);
+      };
+      if (typed) {
+        typed.addEventListener("click", (e) => {
+          if (window.innerWidth <= 720 && e.isTrusted) openFindingsExpanded();
+        });
+      }
+      const typedExp = document.getElementById("typedDictationExpand");
+      if (typedExp) typedExp.addEventListener("click", openFindingsExpanded);
     }
   }
 
@@ -8309,7 +8801,7 @@ ${carryNote}
     drawTranscript(doc, null, dstate);
     refreshMeasTable(doc);
     if (outcomes) refreshOutcomes(doc, user);
-    document.querySelectorAll("textarea[data-field]").forEach((t) => { t.value = doc.data[t.dataset.field] || ""; });
+    document.querySelectorAll("textarea[data-field]").forEach((t) => { t.value = doc.data[t.dataset.field] || ""; autoSizeNoteTa(t); });
     renderFieldGuide(doc);
   }
 
@@ -12190,6 +12682,7 @@ ${carryNote}
       </div>
       <div class="asst-input">
         <textarea id="asstInput" rows="1" placeholder="Ask about this patient…"></textarea>
+        <button class="icon-btn asst-expand" id="asstExpand" type="button" title="Expand message box" aria-label="Expand message box">⤢</button>
         <button class="btn ai" id="asstSend" title="Ask">Ask</button>
       </div>`;
 
@@ -12237,6 +12730,23 @@ ${carryNote}
       if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask(input.value); }
     });
     sendBtn.addEventListener("click", () => ask(input.value));
+    const openAsstExpanded = () => {
+      openFocusEditor(input, {
+        title: p ? `Ask about ${S.patientName(p)}` : "Ask about this patient",
+        hint: "Tap Ask to send · Tap outside to keep draft",
+        actionLabel: "Ask ✦",
+        onAction: (text, ctx) => {
+          if (!text.trim()) { ctx.setStatus("Type a question first."); return; }
+          ctx.close();
+          ask(text);
+        },
+      });
+    };
+    input.addEventListener("click", (e) => {
+      if (window.innerWidth <= 720 && e.isTrusted) openAsstExpanded();
+    });
+    const expAsstBtn = container.querySelector("#asstExpand");
+    if (expAsstBtn) expAsstBtn.addEventListener("click", openAsstExpanded);
     container.querySelectorAll(".asst-starter").forEach((b) =>
       b.addEventListener("click", () => ask(b.textContent)));
     if (turns.length) redraw(false); // restore a persisted conversation
@@ -14687,6 +15197,62 @@ ${accessRequestsCard()}
       }
     }
   }, true);
+
+  // Hide the mobile bottom tab bar while the on-screen keyboard is open so
+  // iOS Safari doesn't float/stick fixed bottom chrome above the keyboard on scroll.
+  {
+    const NON_TEXT_TYPES = new Set([
+      "checkbox", "radio", "button", "submit", "reset", "file", "range", "color",
+      "hidden", "image", "date", "time", "month", "week", "datetime-local",
+    ]);
+    const isTextControl = (el) => {
+      if (!el || el.nodeType !== 1) return false;
+      if (el.isContentEditable) return true;
+      if (el.tagName === "TEXTAREA") return !el.readOnly && !el.disabled;
+      if (el.tagName === "INPUT") {
+        const t = (el.type || "text").toLowerCase();
+        return !NON_TEXT_TYPES.has(t) && !el.readOnly && !el.disabled;
+      }
+      return false;
+    };
+    const isMobileKbEnv = () =>
+      window.innerWidth <= 720 &&
+      (window.matchMedia
+        ? (window.matchMedia("(pointer: coarse)").matches || window.matchMedia("(hover: none)").matches)
+        : ("ontouchstart" in window));
+
+    let kbBlurTimer = null;
+    const setKbOpen = (on) => document.documentElement.classList.toggle("kb-open", !!on);
+    const syncKbState = () => {
+      if (window.innerWidth > 720) { setKbOpen(false); return; }
+      const focused = isMobileKbEnv() && isTextControl(document.activeElement);
+      const vv = window.visualViewport;
+      const shrunk = !!(vv && (window.innerHeight - vv.height) > 150);
+      setKbOpen(focused || shrunk);
+    };
+
+    document.addEventListener("focusin", (e) => {
+      clearTimeout(kbBlurTimer);
+      if (isMobileKbEnv() && isTextControl(e.target)) setKbOpen(true);
+    });
+    document.addEventListener("focusout", () => {
+      clearTimeout(kbBlurTimer);
+      kbBlurTimer = setTimeout(() => {
+        if (!isTextControl(document.activeElement)) syncKbState();
+      }, 120);
+    });
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener("resize", () => {
+        // Never clear kb-open while a text control still has focus — iOS Safari
+        // fires visualViewport resize during scroll/address-bar transitions.
+        syncKbState();
+      });
+    }
+    window.addEventListener("hashchange", () => {
+      clearTimeout(kbBlurTimer);
+      if (!isTextControl(document.activeElement)) setKbOpen(false);
+    });
+  }
 
   // Guard against closing the tab with unsynced changes or unfiled scanned pages.
   window.addEventListener("beforeunload", (e) => {
