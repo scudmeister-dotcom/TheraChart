@@ -4139,7 +4139,7 @@ kbd {
 .doc-jump:hover { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
 .doc-jump-asst { margin-left: auto; border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); color: var(--accent); background: var(--accent-soft); }
 
-/* ---- Dashboard onboarding checklist, unbilled & schedule update banners ---- */
+/* ---- Dashboard onboarding checklist & schedule update banners ---- */
 .onboard-card { border-left: 4px solid var(--accent); margin-bottom: 14px; }
 .onboard-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
 .onboard-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
@@ -4161,7 +4161,6 @@ kbd {
 .dash-notice-list { display: flex; flex-direction: column; gap: 8px; }
 .dash-notice-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 13.5px; }
 .dash-notice-row > span:nth-child(2) { flex: 1; min-width: 180px; }
-.dash-unbilled { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
 
 /* ---- Clinical progress trend charts (ROM, Pain, Outcomes) ---- */
 .trend-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }

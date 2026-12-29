@@ -73,8 +73,9 @@ once it ships.
    the note, so a signed note is billed without reopening it. The server keeps
    the saved billing on anyone else's push (`test/visitbilling.test.js`). The
    attendance record and CSV read the same codes; a "Not billed yet" filter
-   lists what is left. *Possible follow-up:* nothing tells the manager on the
-   dashboard that visits are waiting to be billed.
+   lists what is left. ~~Dashboard reminder~~ **done 2026-11-17**: billing
+   admins get one Follow up item, "N visits not billed yet" (signed notes with
+   no codes), which opens Visit time on Signed, not billed · All dates.
 2. **Pin gaps found by the new test** (left for Move pin, not guessed at):
    "right groin with hip flexion" → sideless Groin + an extra Hip; "between the
    shoulder blades" → an extra one-sided Shoulder blade pin.

@@ -45,7 +45,7 @@ Start the local server with demo accounts enabled:
 - [ ] **Calendar Week View**: Open **Calendar** → toggle **Day | Week** to view the 7-day provider schedule; click any day header to return to Day view.
 - [ ] **Appointment Lifecycle Statuses**: Click any appointment → switch status between **Booked**, **Checked in**, **Completed**, and **No-show** → badge updates and persists across reload.
 - [ ] **Dashboard Feedback Loops**:
-  - [ ] Admin sees **unbilled visits** alert linking to **Visit time** pre-filtered to `Unbilled`.
+  - [ ] Admin sees **N visits not billed yet** under **Follow up**; **Bill** opens **Visit time** on **Signed, not billed** · **All**, listing exactly those visits.
   - [ ] Therapist sees **answered schedule-change request** banner on Dashboard once Admin/Front Desk resolves a request.
 
 ### C. New Clinic Flow — Sign in as **Sam Rivera, PT (Admin)** (`fresh@therachart.demo`)
@@ -64,4 +64,4 @@ Start the local server with demo accounts enabled:
 ## 3. Architectural & Product Constraints (`NOTES.md`)
 - Keep the short-term `localStorage` approach while Cloud SQL Postgres is paused.
 - Keep all deliberate `NOTES.md` decisions intact (no HIPAA/RA 10173/NPC/DPO legal wording in product UI; no copyrighted outcome-measure item text; dictation stays paused unless `THERACHART_DICTATION=1`; keep the 3 legacy local-reviewer attestation strings in `app.js`).
-- Keep `index.html`, `server.js` (`CLIENT_FILES`), and `sw.js` (`SHELL`) in sync (enforced by `test/assets.test.js`). Current `sw.js` cache: `therachart-v33`.
+- Keep `index.html`, `server.js` (`CLIENT_FILES`), and `sw.js` (`SHELL`) in sync (enforced by `test/assets.test.js`). Current `sw.js` cache: `therachart-v39`.

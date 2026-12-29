@@ -1249,6 +1249,14 @@
       if (route === "privacy") return renderShell(hash, privacyView(user), user, bindPrivacy);
       if (route === "visit-time") {
         if (user.role !== "admin") return renderShell(hash, `<div class="card"><div class="empty-state">Visit time is for the clinic's administrators.</div></div>`, user);
+        /* The dashboard's "not billed yet" reminder lands here: every unbilled
+           visit, whatever its date. Read once, then the hash is put back so a
+           later filter change isn't undone by the next render. */
+        if (/[?&]show=unbilled\b/.test(hash)) {
+          Object.assign(visitTimeState, { show: "unbilled", range: "all", anchor: null, therapist: "all", open: null });
+          history.replaceState(null, "", "#/visit-time");
+          return renderShell("#/visit-time", visitTimeView(user), user, bindVisitTime);
+        }
         return renderShell(hash, visitTimeView(user), user, bindVisitTime);
       }
       if (route === "facility") {
@@ -2918,7 +2926,17 @@ ${walkthroughMarkup()}`;
     const requests = S.canEditSchedule(user) && (scope === "clinic" || scope === user.id)
       ? S.scheduleRequests().filter((r) => r.status === "pending") : [];
 
-    return { drafts, overdueDrafts, visits, visitsNoNote, followUps, progressDue, housekeeping, licences, requests };
+    /* Signed visits with no service codes wait on whoever does the billing —
+       an admin with billing access — on their own view or the whole clinic's.
+       One queue item for all of them: billing is done as a batch on Visit
+       time, not patient by patient. Drafts are left out; a note is billed
+       once it is signed. */
+    const unbilled = S.canSetPrices(user) && (scope === "clinic" || scope === user.id)
+      ? docs.filter((d) => d.status === "signed" && !S.visitCharges(d).length)
+        .sort((a, b) => ((a.date || a.createdAt) < (b.date || b.createdAt) ? -1 : 1))
+      : [];
+
+    return { drafts, overdueDrafts, visits, visitsNoNote, followUps, progressDue, housekeeping, licences, requests, unbilled };
   }
 
   /* The work queue is each person's own to arrange, one list at a time.
@@ -2938,7 +2956,7 @@ ${walkthroughMarkup()}`;
   const QUEUE_KINDS = {
     drafts: [["eval", "Evals"], ["daily", "Daily notes"], ["progress", "Progress reports"], ["discharge", "Discharges"]],
     today: [["nonote", "No note yet"], ["draft", "Draft started"], ["signed", "Signed"]],
-    follow: [["request", "Schedule requests"], ["progress", "Progress reports"], ["auth", "Authorisations"], ["order", "Doctor's orders"], ["goal", "Goals"], ["time", "Visit time"], ["licence", "Licences"], ["other", "Other"]],
+    follow: [["request", "Schedule requests"], ["progress", "Progress reports"], ["auth", "Authorisations"], ["order", "Doctor's orders"], ["goal", "Goals"], ["time", "Visit time"], ["billing", "Billing"], ["licence", "Licences"], ["other", "Other"]],
   };
   QUEUE_KINDS.house = QUEUE_KINDS.follow;
   /* Sort, hand order and pins are saved on the person's account (store
@@ -3021,7 +3039,8 @@ ${walkthroughMarkup()}`;
     const firstName = (u) => esc(u.name.split(",")[0].split(" ")[0]);
     const nameOf = (id) => esc((S.getUser(id) || {}).name || "—");
 
-    const total = w.drafts.length + w.visitsNoNote.length + w.followUps.length + w.licences.length + w.requests.length;
+    // the unbilled visits are one queue item (billing is one batch), so they count once
+    const total = w.drafts.length + w.visitsNoNote.length + w.followUps.length + w.licences.length + w.requests.length + (w.unbilled.length ? 1 : 0);
     const summary = total
       ? `${total} thing${total === 1 ? "" : "s"} outstanding${w.overdueDrafts.length ? ` · <b>${w.overdueDrafts.length} overdue</b>` : ""}`
       : "Nothing outstanding";
@@ -3113,6 +3132,20 @@ ${walkthroughMarkup()}`;
         href: "#/facility", action: "Staff", level: "warn",
       }),
     }));
+    const billingItems = w.unbilled.length ? (() => {
+      const n = w.unbilled.length;
+      const oldest = w.unbilled[0];
+      const days = daysSince(oldest.date || oldest.createdAt);
+      return [{
+        key: "billing-unbilled", kind: "billing", pid: null, name: "Billing",
+        html: qrow({
+          key: "billing-unbilled", tag: `<span class="q-ico">₱</span>`,
+          title: `${n} visit${n > 1 ? "s" : ""} not billed yet`,
+          sub: `Signed notes with no service codes${n > 1 ? ` · oldest ${days === 0 ? "from today" : days === 1 ? "1 day old" : `${days} days old`}` : ""}`,
+          href: "#/visit-time?show=unbilled", action: "Bill", level: "warn",
+        }),
+      }];
+    })() : [];
     const requestItems = w.requests.map((r) => {
       const appt = r.apptId ? S.appointments().find((a) => a.id === r.apptId) : null;
       const pid = r.patientId || (appt && appt.patientId) || null;
@@ -3130,7 +3163,7 @@ ${walkthroughMarkup()}`;
     const SECTIONS = [
       { id: "drafts", n: 1, title: "Finish and sign", hint: `Drafts older than ${DRAFT_OVERDUE_DAYS} days are overdue.`, items: draftItems, empty: "Every note is signed." },
       { id: "today", n: 2, title: "Today's visits", hint: "Each visit and whether its note exists.", items: visitItems, empty: `No visits booked today. <a href="#/calendar">Open the calendar</a>` },
-      { id: "follow", n: 3, title: "Follow up", hint: `${w.requests.length ? "Schedule requests, p" : "P"}rogress reports, authorisations, doctor's orders, goals and visit time.`, items: [...requestItems, ...w.followUps.map(followItem), ...licenceItems], empty: "No follow-ups waiting." },
+      { id: "follow", n: 3, title: "Follow up", hint: `${w.requests.length ? "Schedule requests, p" : "P"}rogress reports, authorisations, doctor's orders, goals${w.unbilled.length ? ", visit time and billing" : " and visit time"}.`, items: [...requestItems, ...billingItems, ...w.followUps.map(followItem), ...licenceItems], empty: "No follow-ups waiting." },
       { id: "house", n: null, title: "Housekeeping", hint: "Smaller gaps — files, future bookings, goals not set", items: w.housekeeping.map(followItem), empty: "" },
     ];
 
@@ -3306,22 +3339,12 @@ ${walkthroughMarkup()}`;
   </div>
 </div>` : "";
 
-    // ---- Unbilled visits notice (for billing admins) ----
-    const unbilledCount = user.role === "admin" && S.canSetPrices(user)
-      ? S.documents().filter((d) => d.status === "signed" && !(S.visitCharges(d) || []).length).length
-      : 0;
-    const unbilledHtml = unbilledCount ? `
-<div class="banner info dash-unbilled">
-  <span><b>${unbilledCount} signed visit${unbilledCount === 1 ? "" : "s"}</b> waiting to be billed.</span>
-  <button class="btn small primary" type="button" id="openUnbilledBtn">Review unbilled →</button>
-</div>` : "";
-
     return `
 <div class="page-head">
   <div><h1>Good day, ${firstName(user)}</h1>
   <div class="sub">${fmtDate(new Date().toISOString())} · ${esc(S.currentClinicName())}</div></div>
 </div>
-${onboardHtml}${answeredSchedHtml}${unbilledHtml}
+${onboardHtml}${answeredSchedHtml}
 
 <div class="card dash-bar">
   <div class="dash-search">
@@ -3345,7 +3368,7 @@ ${onboardHtml}${answeredSchedHtml}${unbilledHtml}
   ${tile(w.drafts.length, "Unsigned notes", "drafts", "notes")}
   ${tile(w.visits.length, `Visits today${w.visitsNoNote.length ? ` · ${w.visitsNoNote.length} without a note` : ""}`, "today", "visits")}
   ${tile(w.progressDue.length, "Progress reports due", "follow", "progress", w.progressDue.length ? "progress" : "")}
-  ${tile(w.followUps.length - w.progressDue.length + w.licences.length + w.requests.length, "Other follow-ups", "follow", "follow")}
+  ${tile(w.followUps.length - w.progressDue.length + w.licences.length + w.requests.length + (w.unbilled.length ? 1 : 0), "Other follow-ups", "follow", "follow")}
 </div>
 
 <div class="work-queue" id="workQueue">
@@ -3619,11 +3642,6 @@ ${team}`;
         localStorage.setItem("therachart.seenSchedReqs", JSON.stringify([...new Set([...prev, ...ids])]));
       } catch (_) { }
       rerender();
-    });
-    const unbBtn = document.getElementById("openUnbilledBtn");
-    if (unbBtn) unbBtn.addEventListener("click", () => {
-      if (typeof visitTimeState === "object") visitTimeState.show = "unbilled";
-      location.hash = "#/visit-time";
     });
     document.querySelectorAll("[data-scope]").forEach((el) => {
       el.addEventListener("click", (e) => { e.preventDefault(); setScope(el.dataset.scope); });
@@ -14151,6 +14169,7 @@ ${privacyInfoAccordion(geminiOn)}
   function visitTimeRange() {
     const st = visitTimeState;
     const a = new Date((st.anchor || todayIso()) + "T00:00:00");
+    if (st.range === "all") return { from: "0000-01-01", to: "9999-12-31", label: "All dates" };
     if (st.range === "day") return { from: localIso(a), to: localIso(a), label: a.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric", year: "numeric" }) };
     if (st.range === "month") {
       const s0 = new Date(a.getFullYear(), a.getMonth(), 1), e0 = new Date(a.getFullYear(), a.getMonth() + 1, 0);
@@ -14182,6 +14201,8 @@ ${privacyInfoAccordion(geminiOn)}
           type: docMeta(d.type).label || d.type,
           minutes: Math.round(Number(t.minutes) || 0), start: t.start || "", end: t.end || "",
           signed: d.status === "signed", charges, sum, billed: charges.length > 0,
+          // waiting on the manager: signed, with no codes yet (a draft isn't ready to bill)
+          toBill: d.status === "signed" && charges.length === 0,
           billedBy: d.billing ? (S.getUser(d.billing.by) || {}).name || "" : "", billedAt: d.billing ? d.billing.at : "",
           codes: codesText(charges),
         };
@@ -14190,7 +14211,7 @@ ${privacyInfoAccordion(geminiOn)}
       .filter((r) => st.therapist === "all" || r.byId === st.therapist)
       .sort((x, y) => (x.day === y.day ? x.therapist.localeCompare(y.therapist) : x.day < y.day ? 1 : -1));
   }
-  const VT_SHOW = [["all", "All visits"], ["unbilled", "Not billed yet"], ["untimed", "No time logged"]];
+  const VT_SHOW = [["all", "All visits"], ["unbilled", "Signed, not billed"], ["untimed", "No time logged"]];
   function visitChargeEditor(r, canBill) {
     const lines = r.sum.rows;
     // a code from an older catalogue stays visible as itself, never silently
@@ -14223,11 +14244,11 @@ ${privacyInfoAccordion(geminiOn)}
     const st = visitTimeState;
     const canBill = S.canSetPrices(user);
     const all = visitTimeRows();
-    const rows = all.filter((r) => st.show === "unbilled" ? !r.billed : st.show === "untimed" ? !r.minutes : true);
+    const rows = all.filter((r) => st.show === "unbilled" ? r.toBill : st.show === "untimed" ? !r.minutes : true);
     const range = visitTimeRange();
     const total = all.reduce((n, r) => n + r.minutes, 0);
     const missing = all.filter((r) => !r.minutes).length;
-    const unbilled = all.filter((r) => !r.billed).length;
+    const unbilled = all.filter((r) => r.toBill).length;
     const billedTotal = all.reduce((n, r) => n + (r.sum.subtotal || 0), 0);
     const byT = new Map();
     for (const r of all) {
@@ -14246,8 +14267,8 @@ ${privacyInfoAccordion(geminiOn)}
 </div>
 <div class="card vt-bar">
   <div class="vt-period">
-    <div class="fchips">${rangeBtn("day", "Day")}${rangeBtn("week", "Week")}${rangeBtn("month", "Month")}</div>
-    <div class="vt-nav">
+    <div class="fchips">${rangeBtn("day", "Day")}${rangeBtn("week", "Week")}${rangeBtn("month", "Month")}${rangeBtn("all", "All")}</div>
+    <div class="vt-nav"${st.range === "all" ? " hidden" : ""}>
       <button class="btn small" type="button" data-vtstep="-1" aria-label="Previous period">‹</button>
       <b class="vt-label">${esc(range.label)}</b>
       <button class="btn small" type="button" data-vtstep="1" aria-label="Next period">›</button>
@@ -14266,7 +14287,7 @@ ${privacyInfoAccordion(geminiOn)}
   ${tile(all.length, "Visits")}
   ${tile(hours(total), `Hours logged${all.length - missing ? ` · avg ${Math.round(total / (all.length - missing))} min` : ""}`, "accent")}
   ${tile(missing, "No time logged", missing ? "danger" : "")}
-  ${tile(unbilled, `Not billed yet${billedTotal ? ` · ${peso(billedTotal)} billed` : ""}`, unbilled ? "danger" : "")}
+  ${tile(unbilled, `Signed, not billed${billedTotal ? ` · ${peso(billedTotal)} billed` : ""}`, unbilled ? "danger" : "")}
 </div>
 ${byT.size > 1 ? `<div class="card"><h2>By therapist</h2><div class="table-scroll"><table class="list vt-team">
   <thead><tr><th>Therapist</th><th class="num">Visits</th><th class="num">Hours</th><th class="num">No time logged</th><th class="num">Billed</th></tr></thead>
@@ -14359,7 +14380,7 @@ ${byT.size > 1 ? `<div class="card"><h2>By therapist</h2><div class="table-scrol
 
     const csv = document.getElementById("vtCsv");
     if (csv) csv.addEventListener("click", () => {
-      const rows = visitTimeRows().filter((r) => st.show === "unbilled" ? !r.billed : st.show === "untimed" ? !r.minutes : true);
+      const rows = visitTimeRows().filter((r) => st.show === "unbilled" ? r.toBill : st.show === "untimed" ? !r.minutes : true);
       const q = (v) => `"${String(v == null ? "" : v).replace(/"/g, '""')}"`;
       const lines = [["Date", "Patient", "Note", "Therapist", "Minutes", "Started", "Finished", "Signed", "Codes", "Subtotal (PHP)"].map(q).join(",")]
         .concat(rows.map((r) => [r.day, r.patient, r.type, r.therapist, r.minutes || "", r.start, r.end, r.signed ? "yes" : "no", r.codes, r.billed ? r.sum.subtotal : ""].map(q).join(",")));
