@@ -56,7 +56,7 @@ Start the local server with demo accounts enabled:
 - [ ] Run automated checks:
   ```bash
   npm test          # 38/38 unit test suites (including test/reliability-clinical.test.js)
-  npm run e2e       # 70/70 Playwright browser E2E tests (including e2e/reliability-clinical.spec.js)
+  npm run e2e       # 79/79 Playwright browser E2E tests (including e2e/reliability-clinical.spec.js and e2e/review-fixes.spec.js)
   ```
 
 ---
@@ -64,4 +64,4 @@ Start the local server with demo accounts enabled:
 ## 3. Architectural & Product Constraints (`NOTES.md`)
 - Keep the short-term `localStorage` approach while Cloud SQL Postgres is paused.
 - Keep all deliberate `NOTES.md` decisions intact (no HIPAA/RA 10173/NPC/DPO legal wording in product UI; no copyrighted outcome-measure item text; dictation stays paused unless `THERACHART_DICTATION=1`; keep the 3 legacy local-reviewer attestation strings in `app.js`).
-- Keep `index.html`, `server.js` (`CLIENT_FILES`), and `sw.js` (`SHELL`) in sync (enforced by `test/assets.test.js`). Current `sw.js` cache: `therachart-v39`.
+- Keep `index.html`, `server.js` (`CLIENT_FILES`), and `sw.js` (`SHELL`) in sync (enforced by `test/assets.test.js`). Current `sw.js` cache: `therachart-v40`.

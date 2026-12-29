@@ -305,9 +305,12 @@
     sync.syncing = true;
     setBadge();
     let lastErr = null;
+    let saved = false;
     try {
       for (let attempt = 0; attempt < 5; attempt++) {
         try {
+          // what this payload carries: anything changed after this line isn't in it
+          const sent = sync.dirty;
           const state = JSON.parse(S.exportAll());
           state.sessionUserId = null;
           const res = await api("/api/state", { method: "PUT", body: { baseRev: sync.rev, state } });
@@ -319,7 +322,8 @@
             sync.lastError = null;
             sync.authExpired = false;
             lsSet(LS_LASTSYNC, String(sync.lastSync));
-            setDirty(0);
+            setDirty(Math.max(0, sync.dirty - sent));
+            saved = true;
             if (hadErr) notifyStatus("recovered");
             else notifyStatus("synced");
             return true;
@@ -353,6 +357,11 @@
     } finally {
       sync.syncing = false;
       setBadge();
+      // edits made while that save was in flight still have to go out
+      if (saved && sync.dirty) {
+        clearTimeout(pushTimer);
+        pushTimer = setTimeout(push, 600);
+      }
     }
   }
 
@@ -639,7 +648,7 @@
     if (sync.mode !== "server") return { ok: false, error: "Signing with Google needs the clinic server." };
     try {
       const res = await api("/api/verify-google", { method: "POST", body: { credential } });
-      if (!res.ok) return { ok: false, error: (res.data && res.data.error) || "Couldn't verify that Google account." };
+      if (!res.ok) return { ok: false, expired: res.status === 401, error: (res.data && res.data.error) || "Couldn't verify that Google account." };
       return res.data && res.data.ok ? { ok: true } : { ok: false, error: (res.data && res.data.error) || "Google verification failed." };
     } catch (_) {
       return { ok: false, error: "Couldn't reach the clinic server to verify." };
@@ -656,6 +665,26 @@
     } catch (_) {
       return S.verifyPassword(u.id, pw); // offline best-effort
     }
+  };
+
+  /* The same check for the screen lock, which has to say WHY it said no:
+     "wrong" | "offline" | "expired" | "error". Telling someone with the right
+     password that it is incorrect sends them to Sign out, and offline there is
+     no way back in from there. */
+  sync.checkPassword = async (pw) => {
+    const u = S.currentUser();
+    if (!u) return { ok: false, reason: "expired" };
+    const localCredential = u.pin != null || u.passwordHash != null;
+    const offline = () => localCredential
+      ? { ok: S.verifyPassword(u.id, pw), reason: "wrong" }
+      : { ok: false, reason: "offline" };
+    if (sync.mode !== "server") return offline();
+    try {
+      const res = await api("/api/verify-password", { method: "POST", body: { password: pw } });
+      if (res.status === 401) return { ok: false, reason: "expired" };
+      if (!res.ok) return { ok: false, reason: "error" };
+      return { ok: !!(res.data && res.data.ok), reason: "wrong" };
+    } catch (_) { return offline(); }
   };
 
   /* Change a password. Self-change needs the current one; an admin may set

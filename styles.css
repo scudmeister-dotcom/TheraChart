@@ -687,7 +687,10 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .btn.good:hover { color: var(--good); --ring: 1.5px; border-color: color-mix(in srgb, var(--good) 40%, var(--border)); background: color-mix(in srgb, var(--good) 14%, var(--panel)); }
 .btn.ghost { background: transparent; --ring: 0px; color: var(--muted); }
 .btn.ghost:hover { color: var(--danger); background: var(--danger-soft); }
-.btn[disabled], .btn:disabled, #refineBtn:disabled { color: #8FA6A3; background: var(--border); --ring: 0px; box-shadow: none; filter: none; cursor: not-allowed; }
+/* `:hover` is listed, doubled up, because a phone keeps the hover on a button
+   after it is tapped: `.btn.primary:hover` then painted a button that had just
+   been disabled white on pale grey, and its label vanished. */
+.btn[disabled], .btn:disabled, #refineBtn:disabled, .btn[disabled][disabled][disabled]:hover, #refineBtn:disabled:hover { color: var(--muted); background: var(--border); --ring: 0px; box-shadow: none; filter: none; cursor: not-allowed; }
 
 .chip {
   display: inline-block; padding: 2px 9px; border-radius: 999px;
@@ -4090,6 +4093,7 @@ html.vt-fade::view-transition-new(root) { animation: vt-fade-up 0.24s var(--vt-e
 .idle-lock-card p { font-size: 13.5px; color: var(--muted); margin: 0 0 16px; }
 .idle-lock-card .field { text-align: left; }
 .idle-lock-err { color: var(--danger); font-size: 12.5px; min-height: 18px; margin-bottom: 8px; }
+.idle-lock-google { display: flex; justify-content: center; margin-bottom: 8px; }
 .idle-lock-acts { display: flex; justify-content: center; gap: 10px; margin-top: 8px; }
 
 /* ---- Profile theme segmented control & separator ---- */
@@ -4227,6 +4231,7 @@ kbd {
 }
 .carry-opt input { margin-top: 3px; width: 17px; height: 17px; accent-color: var(--accent); flex: none; }
 .carry-opt span { display: grid; gap: 2px; min-width: 0; }
+.carry-opt small.carry-has { color: var(--ink); font-weight: 600; }
 .carry-opt small { color: var(--muted); font-size: 12.5px; }
 
 /* ---- Calendar Week view & appointment status badges ---- */

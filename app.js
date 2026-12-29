@@ -281,6 +281,10 @@
     };
   }
 
+  /* The open editor's close(), if one is up. It hangs off <body>, so nothing
+     about drawing the next screen removes it: leaving the note has to. */
+  let closeFocusOverlay = null;
+
   function openFocusEditor(sourceTa, opts = {}) {
     if (!sourceTa || document.getElementById("focusEdBackdrop")) return;
     const readOnly = !!(opts.readOnly || sourceTa.disabled || sourceTa.readOnly);
@@ -350,6 +354,7 @@
     const close = () => {
       if (closed) return;
       closed = true;
+      closeFocusOverlay = null;
       if (!readOnly && sourceTa.value !== edTa.value) syncToSource();
       edTa.blur();
       cleanupChrome();
@@ -358,6 +363,7 @@
       document.body.classList.remove("focus-ed-open");
       if (sourceTa.matches && sourceTa.matches("textarea[data-field]")) autoSizeNoteTa(sourceTa);
     };
+    closeFocusOverlay = close;
     cleanupChrome = bindFocusOverlayChrome(backdrop, card, close, { readOnly });
 
     const triggerAction = () => {
@@ -647,6 +653,7 @@
     const close = () => {
       if (closed) return;
       closed = true;
+      closeFocusOverlay = null;
       syncDraftToSource();
       if (document.activeElement && card.contains(document.activeElement)) document.activeElement.blur();
       cleanupChrome();
@@ -654,6 +661,7 @@
       backdrop.remove();
       document.body.classList.remove("focus-ed-open");
     };
+    closeFocusOverlay = close;
     cleanupChrome = bindFocusOverlayChrome(backdrop, card, close, { readOnly: false });
 
     const onKey = (e) => {
@@ -742,12 +750,27 @@
   };
   let idleTimer = null;
   let idleLocked = false;
+  /* Which account locked this device, kept in storage so a reload comes back
+     locked instead of open. */
+  const LS_LOCKED = "therachart.lockedUser";
+  const lockedUserId = () => { try { return localStorage.getItem(LS_LOCKED) || ""; } catch (_) { return ""; } };
+  const setLockedUser = (id) => { try { if (id) localStorage.setItem(LS_LOCKED, id); else localStorage.removeItem(LS_LOCKED); } catch (_) { } };
+  let releaseBehindLock = () => {};
+  function clearIdleLock() {
+    setLockedUser("");
+    const ov = document.getElementById("idleLockOverlay");
+    if (ov) ov.remove();
+    releaseBehindLock(); releaseBehindLock = () => {};
+    idleLocked = false;
+  }
   function showIdleLock() {
     const user = S.currentUser();
     if (!user || idleLocked) return;
     idleLocked = true;
-    const isGoogle = user.authProvider === "google";
-    const isDemo = Array.isArray(S.SEEDED_DEMO_USER_IDS) && S.SEEDED_DEMO_USER_IDS.includes(user.id);
+    setLockedUser(user.id);
+    const isGoogle = isGoogleAccount(user);
+    // demo accounts hold no password at all, so there is nothing to ask for
+    const isDemo = isDemoSession(user) || hasNoPassword(user);
     const ov = document.createElement("div");
     ov.id = "idleLockOverlay";
     ov.className = "idle-lock";
@@ -758,44 +781,76 @@
       <div class="idle-lock-logo">${ICON.logo}</div>
       <h2>Screen locked</h2>
       <p>Signed in as <b>${esc(user.name)}</b>. Your open work is untouched.</p>
-      ${isGoogle || isDemo
-        ? `<div class="idle-lock-acts">
-            <button class="btn primary" id="idleUnlockBtn" type="button">Resume session</button>
-            <button class="btn" id="idleSignOutBtn" type="button">Sign out</button>
-          </div>`
-        : `<div class="field"><label for="idleLockPw">Enter your password to unlock</label>
-            <input id="idleLockPw" type="password" autocomplete="current-password" placeholder="Password" /></div>
-          <div id="idleLockErr" class="idle-lock-err" aria-live="polite"></div>
-          <div class="idle-lock-acts">
-            <button class="btn primary" id="idleUnlockBtn" type="button">Unlock</button>
-            <button class="btn" id="idleSignOutBtn" type="button">Sign out</button>
-          </div>`}
+      ${isGoogle || isDemo ? "" : `<div class="field"><label for="idleLockPw">Enter your password to unlock</label>
+          <input id="idleLockPw" type="password" autocomplete="current-password" placeholder="Password" /></div>`}
+      ${isGoogle ? `<div id="idleGoogle" class="idle-lock-google"></div>` : ""}
+      <div id="idleLockErr" class="idle-lock-err" aria-live="polite"></div>
+      <div class="idle-lock-acts">
+        <button class="btn primary" id="idleUnlockBtn" type="button">${isGoogle ? "Unlock with Google" : isDemo ? "Resume session" : "Unlock"}</button>
+        <button class="btn" id="idleSignOutBtn" type="button">Sign out</button>
+      </div>
     </div>`;
+    // the page behind can't be tabbed into or clicked while it is locked
+    const behind = [...document.body.children].filter((el) => !el.inert && el.tagName !== "SCRIPT");
+    behind.forEach((el) => { el.inert = true; });
+    releaseBehindLock = () => behind.forEach((el) => { el.inert = false; });
     document.body.appendChild(ov);
-    const unlock = async () => {
-      if (isGoogle || isDemo) {
-        ov.remove(); idleLocked = false; resetIdleTimer(); return;
-      }
-      const pwEl = ov.querySelector("#idleLockPw");
-      const errEl = ov.querySelector("#idleLockErr");
-      const btn = ov.querySelector("#idleUnlockBtn");
-      const pw = pwEl ? pwEl.value : "";
-      if (!pw) { if (errEl) errEl.textContent = "Enter your password."; return; }
-      btn.disabled = true;
-      const ok = window.TheraSync && window.TheraSync.verifyPassword
-        ? await window.TheraSync.verifyPassword(pw)
-        : S.verifyPassword(user.id, pw);
-      btn.disabled = false;
-      if (!ok) { if (errEl) errEl.textContent = "Incorrect password."; if (pwEl) { pwEl.select(); pwEl.focus(); } return; }
-      ov.remove(); idleLocked = false; resetIdleTimer();
-    };
-    ov.querySelector("#idleUnlockBtn").addEventListener("click", unlock);
+
     const pwEl = ov.querySelector("#idleLockPw");
+    const errEl = ov.querySelector("#idleLockErr");
+    const btn = ov.querySelector("#idleUnlockBtn");
+    const outBtn = ov.querySelector("#idleSignOutBtn");
+    const open = () => { clearIdleLock(); resetIdleTimer(); };
+    let expired = false;
+    const explain = (reason) => {
+      if (reason === "expired") {
+        expired = true;
+        outBtn.textContent = "Sign in again";
+        errEl.textContent = "Your session has expired. Sign in again to continue. Unsaved changes stay on this device and sync once you're in.";
+      } else if (reason === "offline") {
+        errEl.textContent = "This device can't reach the clinic server, so it can't check who you are. Your work is safe here: reconnect, then unlock. Signing out now would keep you out until you're back online.";
+      } else if (reason === "error") {
+        errEl.textContent = "The clinic server couldn't check your password. Try again in a moment.";
+      } else {
+        errEl.textContent = "Incorrect password.";
+        pwEl.select(); pwEl.focus();
+      }
+    };
+    const unlock = async () => {
+      if (isDemo) return open();
+      const sy = window.TheraSync;
+      errEl.textContent = "";
+      if (isGoogle) {
+        if (!sy || sy.mode !== "server") return explain("offline");
+        btn.hidden = true;
+        const failed = (msg) => {
+          btn.hidden = false;
+          ov.querySelector("#idleGoogle").innerHTML = "";
+          errEl.textContent = msg;
+        };
+        mountGoogleReauth(ov.querySelector("#idleGoogle"), (r) => {
+          if (r.ok) return open();
+          failed(r.error || "Google verification failed.");
+          if (r.expired) explain("expired");
+        }, () => failed("Couldn't load Google sign-in. Check your connection and try again."));
+        return;
+      }
+      const pw = pwEl.value;
+      if (!pw) { errEl.textContent = "Enter your password."; return; }
+      btn.disabled = true;
+      const r = sy && sy.checkPassword ? await sy.checkPassword(pw) : { ok: S.verifyPassword(user.id, pw), reason: "wrong" };
+      btn.disabled = false;
+      if (r.ok) open(); else explain(r.reason);
+    };
+    btn.addEventListener("click", unlock);
     if (pwEl) { pwEl.focus(); pwEl.addEventListener("keydown", (e) => { if (e.key === "Enter") unlock(); }); }
-    else ov.querySelector("#idleUnlockBtn").focus();
-    ov.querySelector("#idleSignOutBtn").addEventListener("click", async () => {
-      ov.remove(); idleLocked = false;
-      await signOutFully(); render();
+    else btn.focus();
+    outBtn.addEventListener("click", async () => {
+      clearIdleLock();
+      // an expired session is only renewed: scanned pages and queued changes stay
+      if (expired) { S.logout(); location.hash = "#/signin"; }
+      else await signOutFully();
+      render();
     });
   }
   let lastActivityAt = Date.now();
@@ -1201,8 +1256,8 @@
     // link into an app screen, goes straight to sign-in instead.
     if (!user) {
       clearTimeout(idleTimer); idleTimer = null;
-      const ov = document.getElementById("idleLockOverlay");
-      if (ov) { ov.remove(); idleLocked = false; }
+      clearIdleLock();
+      if (closeFocusOverlay) closeFocusOverlay();
       /* An explicit "← Back" outranks knowsAnAccount(). That flag is a GUESS
          about which page this visitor wants; a click is them saying it. A deep
          link into an app route still wins over both, because those screens
@@ -1213,7 +1268,11 @@
       return (showLogin || knowsAnAccount() || deepLink) ? renderLogin() : renderLanding();
     }
     rememberAccount(); // signed in here at least once — see LS_KNOWN
-    resetIdleTimer();
+    if (lockedUserId() === user.id) showIdleLock(); // still locked after a reload
+    /* Drawing a screen is not activity: the sync layer redraws whenever another
+       device saves, and restarting the countdown there meant a busy clinic's
+       unattended screen never locked. Only onUserActivity restarts it. */
+    else if (!idleTimer) resetIdleTimer();
     // New hires and admin-reset accounts must set their own password before doing anything.
     if (user.mustChangePassword) return renderForcePassword(user);
 
@@ -2773,7 +2832,7 @@ ${walkthroughMarkup()}`;
       s.src = "https://accounts.google.com/gsi/client";
       s.async = true; s.defer = true; s.id = "gsiScript";
       s.onload = () => cb(ready());
-      s.onerror = () => cb(false);
+      s.onerror = () => { s.remove(); cb(false); }; // so a retry loads it afresh
       document.head.appendChild(s);
       return;
     }
@@ -2803,11 +2862,12 @@ ${walkthroughMarkup()}`;
      Google user re-authenticates to e-sign: they have no password, so
      /api/verify-password can never pass for them.
      onResult receives { ok } or { ok:false, error }. */
-  function mountGoogleReauth(el, onResult) {
+  function mountGoogleReauth(el, onResult, onUnavailable) {
     const clientId = (window.TheraSync && window.TheraSync.googleClientId) || "";
     el.textContent = "Loading Google…";
     ensureGis(clientId, (ok) => {
       if (!ok) {
+        if (onUnavailable) return onUnavailable();
         el.innerHTML = '<div class="banner warn" style="margin:0">Couldn\'t load Google sign-in, so this signature can\'t be confirmed right now. Check your connection and reopen this dialog.</div>';
         return;
       }
@@ -2900,7 +2960,8 @@ ${walkthroughMarkup()}`;
           .sort((x, y) => (x.status === "signed" ? -1 : 1))[0] || null;
         return { appt: a, note };
       });
-    const visitsNoNote = visits.filter((v) => !v.note);
+    // a no-show has nothing to write up
+    const visitsNoNote = visits.filter((v) => !v.note && v.appt.status !== "no-show");
 
     // patient-level follow-ups: drafts and today's-visit items are already
     // their own sections, so they are left out here rather than counted twice
@@ -2930,9 +2991,10 @@ ${walkthroughMarkup()}`;
        an admin with billing access — on their own view or the whole clinic's.
        One queue item for all of them: billing is done as a batch on Visit
        time, not patient by patient. Drafts are left out; a note is billed
-       once it is signed. */
+       once it is signed. So are imported paper records, which were billed (or
+       not) long before they were scanned. */
     const unbilled = S.canSetPrices(user) && (scope === "clinic" || scope === user.id)
-      ? docs.filter((d) => d.status === "signed" && !S.visitCharges(d).length)
+      ? docs.filter((d) => d.status === "signed" && !d.imported && !S.visitCharges(d).length)
         .sort((a, b) => ((a.date || a.createdAt) < (b.date || b.createdAt) ? -1 : 1))
       : [];
 
@@ -2955,7 +3017,7 @@ ${walkthroughMarkup()}`;
   // what each list can be narrowed to, in the order "Type" sorts by
   const QUEUE_KINDS = {
     drafts: [["eval", "Evals"], ["daily", "Daily notes"], ["progress", "Progress reports"], ["discharge", "Discharges"]],
-    today: [["nonote", "No note yet"], ["draft", "Draft started"], ["signed", "Signed"]],
+    today: [["nonote", "No note yet"], ["draft", "Draft started"], ["signed", "Signed"], ["noshow", "No-show"]],
     follow: [["request", "Schedule requests"], ["progress", "Progress reports"], ["auth", "Authorisations"], ["order", "Doctor's orders"], ["goal", "Goals"], ["time", "Visit time"], ["billing", "Billing"], ["licence", "Licences"], ["other", "Other"]],
   };
   QUEUE_KINDS.house = QUEUE_KINDS.follow;
@@ -3090,13 +3152,14 @@ ${walkthroughMarkup()}`;
     });
 
     const visitItems = w.visits.map(({ appt, note }) => {
-      const state = !note ? `<span class="chip warn">no note yet</span>`
+      const missed = !note && appt.status === "no-show";
+      const state = missed ? "" : !note ? `<span class="chip warn">no note yet</span>`
         : note.status === "signed" ? `<span class="chip good">signed</span>` : `<span class="chip info">draft started</span>`;
       const apSt = appt.status === "arrived" ? `<span class="chip info">checked in</span>`
         : appt.status === "completed" ? `<span class="chip good">completed</span>`
         : appt.status === "no-show" ? `<span class="chip bad">no-show</span>` : "";
       return {
-        key: appt.id, kind: !note ? "nonote" : note.status === "signed" ? "signed" : "draft", pid: appt.patientId, name: pName(appt.patientId), hour: new Date(appt.start).getHours(),
+        key: appt.id, kind: missed ? "noshow" : !note ? "nonote" : note.status === "signed" ? "signed" : "draft", pid: appt.patientId, name: pName(appt.patientId), hour: new Date(appt.start).getHours(),
         html: qrow({
           key: appt.id,
           tag: `<span class="q-time num">${fmtTime(appt.start)}</span>`,
@@ -3105,8 +3168,8 @@ ${walkthroughMarkup()}`;
           chips: `${apSt}${state}`,
           href: note ? `#/doc/${note.id}` : `#/patient/${appt.patientId}`,
           ptab: note ? null : "documents", pid: appt.patientId,
-          action: !note ? "Start note" : note.status === "signed" ? "Open" : "Continue",
-          level: note ? "" : "warn",
+          action: missed ? "Open chart" : !note ? "Start note" : note.status === "signed" ? "Open" : "Continue",
+          level: note || missed ? "" : "warn",
         }),
       };
     });
@@ -4411,7 +4474,7 @@ ${tabStrip}
     const hasEval = docs.some((d) => d.type === "eval");
     if (!hasEval && docs.some((d) => d.type === "daily")) items.push({ level: "warn", text: "Daily notes on file but no initial evaluation", tab: "documents", action: "Open documents" });
 
-    const visitToday = S.apptsOn(today).some((a) => a.patientId === p.id && a.status !== "cancelled");
+    const visitToday = S.apptsOn(today).some((a) => a.patientId === p.id && a.status !== "cancelled" && a.status !== "no-show");
     const noteToday = docs.some((d) => d.type === "daily" && d.createdAt.slice(0, 10) === today);
     if (visitToday && !noteToday) items.push({ level: "info", text: "Visit booked today — no note started yet", tab: "documents", action: "Start a note" });
 
@@ -4644,14 +4707,16 @@ ${tabStrip}
       const scores = ((d.data && d.data.pain) || []).map((x) => Number(x.score)).filter((n) => !isNaN(n));
       if (scores.length) painPts.push({ date: d.createdAt, value: Math.max(...scores) });
     }
-    // 2. ROM trajectories (grouped by side + joint + motion, >=2 readings)
+    // 2. ROM trajectories (grouped by side + joint + motion + active/passive, >=2
+    //    readings). AROM and PROM are different measurements: a passive 120° then
+    //    an active 95° is not a decline.
     const romByKey = new Map();
     for (const d of docs) {
       for (const r of (d.data && d.data.rom) || []) {
         const deg = Number(r.degrees);
         if (isNaN(deg) || !r.joint || !r.motion) continue;
-        const key = `${(r.side || "").toLowerCase()}|${r.joint.toLowerCase()}|${r.motion.toLowerCase()}`;
-        const label = `${r.side ? cap(r.side) + " " : ""}${cap(r.joint)} ${r.motion}`;
+        const key = `${(r.side || "").toLowerCase()}|${r.joint.toLowerCase()}|${r.motion.toLowerCase()}|${romLabel(r)}`;
+        const label = `${r.side ? cap(r.side) + " " : ""}${cap(r.joint)} ${r.motion}${r.quality ? ` (${romLabel(r)})` : ""}`;
         if (!romByKey.has(key)) romByKey.set(key, { label, norm: romNorm(r), points: [] });
         romByKey.get(key).points.push({ date: d.createdAt, value: deg });
       }
@@ -5841,29 +5906,38 @@ ${rows.length ? `<table>
     if (!db) return null;
     return new Promise((resolve) => {
       let out = null;
+      const end = (v) => { db.close(); resolve(v); };
       const tx = db.transaction("pages", mode);
       out = fn(tx.objectStore("pages"));
-      tx.oncomplete = () => resolve(out && out.result !== undefined ? out.result : out);
-      tx.onerror = () => resolve(null);
+      tx.oncomplete = () => end(out ? out.result : null);
+      // a full disk aborts rather than errors; either way nothing was changed
+      tx.onabort = () => end(null);
     });
   };
+  /* One at a time, in the order asked for, each a single all-or-nothing
+     transaction. These are patient records: a slow save finishing after the
+     pages were discarded, filed or signed out of must not bring them back. */
+  let scanWork = Promise.resolve();
+  const inScanOrder = (fn) => (scanWork = scanWork.then(fn, fn));
+  const replaceSaved = (userId, rows) => scanTx("readwrite", (st) => {
+    const all = st.getAll();
+    all.onsuccess = () => {
+      for (const r of all.result) if (!userId || r.userId === userId) st.delete(r.id);
+      for (const r of rows) st.put(r);
+    };
+    return null;
+  });
   const savedScans = {
-    async saveAll(userId, pages) {
-      await this.clearUser(userId);
-      const ready = (pages || []).filter((p) => p && p.blob && p.bytes);
-      for (let i = 0; i < ready.length; i++) {
-        const p = ready[i];
-        await scanTx("readwrite", (st) => st.put({ id: p.id, userId, order: i, rotate: p.rotate || 0, blob: p.blob, at: Date.now() }));
-      }
-    },
-    async loadUser(userId) {
+    saveJob: (j) => inScanOrder(() => {
+      if (scanJob !== j || j.pdf) return null; // dropped while this waited its turn
+      return replaceSaved(j.userId, j.pages.filter((p) => p && p.blob && p.bytes)
+        .map((p, i) => ({ id: p.id, userId: j.userId, order: i, blob: p.blob, at: Date.now() })));
+    }),
+    loadUser: (userId) => inScanOrder(async () => {
       const all = await scanTx("readonly", (st) => st.getAll());
       return (all || []).filter((r) => r.userId === userId).sort((a, b) => (a.order || 0) - (b.order || 0));
-    },
-    async clearUser(userId) {
-      const all = await scanTx("readonly", (st) => st.getAll());
-      for (const r of (all || [])) if (!userId || r.userId === userId) await scanTx("readwrite", (st) => st.delete(r.id));
-    },
+    }),
+    clearUser: (userId) => inScanOrder(() => replaceSaved(userId, [])),
   };
 
   let scanJob = null;
@@ -5878,8 +5952,8 @@ ${rows.length ? `<table>
     if (!keepSaved) savedScans.clearUser(uid || null);
   }
   function persistScanPages(j) {
-    if (!j || j.pdf) return;
-    savedScans.saveAll(j.userId, j.pages);
+    if (!j || scanJob !== j || j.pdf) return;
+    savedScans.saveJob(j);
   }
 
   const SCAN_KINDS = {
@@ -5894,13 +5968,22 @@ ${rows.length ? `<table>
       j.hydrated = true;
       savedScans.loadUser(user.id).then(async (rows) => {
         if (scanJob !== j || j.pages.length || j.pdf || !rows.length) return;
+        const back = [];
         for (const r of rows) {
           if (!r.blob) continue;
-          const bytes = new Uint8Array(await r.blob.arrayBuffer());
-          j.pages.push({ id: r.id, file: r.blob, rotate: r.rotate || 0, busy: false, blob: r.blob, bytes, url: URL.createObjectURL(r.blob) });
+          /* The saved image is the finished one, already turned the right way
+             up, so it starts again from 0: reapplying the old angle on the next
+             Rotate would turn it twice. */
+          back.push({ id: r.id, file: r.blob, rotate: 0, busy: false, blob: r.blob, bytes: new Uint8Array(await r.blob.arrayBuffer()) });
         }
-        if (j.pages.length) {
-          showToast(`Restored ${j.pages.length} scanned page${j.pages.length === 1 ? "" : "s"} from earlier.`);
+        // reading them took a moment: the scan may have been dropped or moved on
+        if (scanJob !== j || j.pdf || j.step !== "capture") return;
+        back.forEach((p) => { p.url = URL.createObjectURL(p.blob); });
+        const added = j.pages.length;
+        j.pages.unshift(...back);
+        if (added) persistScanPages(j);
+        if (back.length) {
+          showToast(`Restored ${back.length} scanned page${back.length === 1 ? "" : "s"} from earlier.`);
           if (j.draw) j.draw(); else redrawScan(user);
         }
       });
@@ -7401,13 +7484,21 @@ ${carryNote}
     if ((sx.hep || []).length) opts.push({ key: "hep", label: `Home exercise program (${sx.hep.length} exercise${sx.hep.length === 1 ? "" : "s"})`, preview: sx.hep.map((e) => e.name).join(", ") });
     if ((sx.mapPoints || []).length) opts.push({ key: "mapPoints", label: `Active body-map areas (${sx.mapPoints.length} pin${sx.mapPoints.length === 1 ? "" : "s"})`, preview: sx.mapPoints.map((pt) => pinLabel(pt.part, pt.side)).join(", ") });
     if (!opts.length) return showToast("Nothing to carry forward from the last visit.");
+    /* Anything today's note already has starts unticked, and copying it adds to
+       what is there. Nothing the clinician typed today is ever replaced. */
+    const today = (S.getDoc(doc.id) || doc).data || {};
+    for (const o of opts) {
+      o.has = o.key === "hep" ? (today.hep || []).length > 0
+        : o.key === "mapPoints" ? false // only areas not already pinned are added
+        : !!String(today[o.key] || "").trim();
+    }
     const m = showModal(`
       <h2>Copy from last visit</h2>
       <p style="font-size:13px; color:var(--muted); margin-top:-2px">From <b>${esc(src.title)}</b> (${fmtDate(src.createdAt)}). Pick what to bring into today's draft — you can edit everything afterwards.</p>
       <div class="carry-list">
         ${opts.map((o) => `<label class="carry-opt">
-          <input type="checkbox" data-carry="${o.key}" checked />
-          <span><b>${esc(o.label)}</b><small>${esc(o.preview.slice(0, 140))}${o.preview.length > 140 ? "…" : ""}</small></span>
+          <input type="checkbox" data-carry="${o.key}"${o.has ? "" : " checked"} />
+          <span><b>${esc(o.label)}</b>${o.has ? `<small class="carry-has">Today's note already has this. Tick to add the earlier ${o.key === "hep" ? "exercises" : "text"} below it.</small>` : ""}<small>${esc(o.preview.slice(0, 140))}${o.preview.length > 140 ? "…" : ""}</small></span>
         </label>`).join("")}
       </div>
       <div class="modal-actions">
@@ -7420,9 +7511,18 @@ ${carryNote}
       if (!picked.length) return closeModal();
       const fresh = S.getDoc(doc.id) || doc;
       const patch = { carriedFrom: { docId: src.id, title: src.title, date: src.createdAt } };
-      if (picked.includes("summary")) patch.summary = sx.summary;
-      if (picked.includes("plan")) patch.plan = sx.plan;
-      if (picked.includes("hep")) patch.hep = (sx.hep || []).map((e) => ({ ...e, id: S.uid("hep") }));
+      const now = fresh.data || {};
+      const addText = (cur, old) => {
+        const c = String(cur || "").trim(), o = String(old || "").trim();
+        return !c ? old : c.includes(o) ? cur : `${c}\n${o}`;
+      };
+      if (picked.includes("summary")) patch.summary = addText(now.summary, sx.summary);
+      if (picked.includes("plan")) patch.plan = addText(now.plan, sx.plan);
+      if (picked.includes("hep")) {
+        const nameOf = (e) => String(e.name || "").trim().toLowerCase();
+        const have = new Set((now.hep || []).map(nameOf));
+        patch.hep = (now.hep || []).concat((sx.hep || []).filter((e) => !have.has(nameOf(e))).map((e) => ({ ...e, id: S.uid("hep") })));
+      }
       if (picked.includes("mapPoints")) {
         const existing = (fresh.data && fresh.data.mapPoints) || [];
         const keys = new Set(existing.map((pt) => `${pt.part}|${pt.side || ""}`));
@@ -14201,8 +14301,9 @@ ${privacyInfoAccordion(geminiOn)}
           type: docMeta(d.type).label || d.type,
           minutes: Math.round(Number(t.minutes) || 0), start: t.start || "", end: t.end || "",
           signed: d.status === "signed", charges, sum, billed: charges.length > 0,
-          // waiting on the manager: signed, with no codes yet (a draft isn't ready to bill)
-          toBill: d.status === "signed" && charges.length === 0,
+          // waiting on the manager: signed, with no codes yet (a draft isn't ready
+          // to bill, and an imported paper record isn't a visit to bill at all)
+          toBill: d.status === "signed" && !d.imported && charges.length === 0,
           billedBy: d.billing ? (S.getUser(d.billing.by) || {}).name || "" : "", billedAt: d.billing ? d.billing.at : "",
           codes: codesText(charges),
         };
@@ -15318,6 +15419,7 @@ ${accessRequestsCard()}
 
   window.TheraRender = render; // the sync layer re-renders after remote pulls
   window.addEventListener("hashchange", (e) => {
+    if (closeFocusOverlay) closeFocusOverlay();
     noteNavigation(e.oldURL ? (new URL(e.oldURL).hash || "") : "", location.hash || "");
     /* Logged out, the hash is the visitor's explicit choice, so it outranks the
        remembered showLogin. Without this, Back from #/signin to #/ left

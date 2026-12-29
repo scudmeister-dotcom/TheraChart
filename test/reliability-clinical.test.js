@@ -73,8 +73,12 @@ function makeStore(storageImpl) {
   // Set quota between trimmed (~200 audit rows) and bloated (~450+ audit rows)
   maxLen = Math.floor((baseLen + bloatedLen) / 2) + 25000;
   S.save();
-  check("quota recovery trims audit log and succeeds", S.storageError() === null && S.load().audit.length === 200,
-    `err=${S.storageError()} len=${S.load().audit.length}`);
+  const savedCopy = JSON.parse(mem.get("therachart-emr-v1"));
+  check("quota recovery saves a copy with a shorter audit log", S.storageError() === null && savedCopy.audit.length === 200,
+    `err=${S.storageError()} len=${savedCopy.audit.length}`);
+  check("quota recovery leaves the full log in memory, which is what gets synced", S.load().audit.length >= 450, `len=${S.load().audit.length}`);
+  S.save();
+  check("quota recovery is announced once, not on every save", events.filter((e) => e && e.recovered).length === 1, JSON.stringify(events));
   check("quota recovery notifies storageErrorHook({ recovered: true })",
     events.some((e) => e && e.recovered === true && e.trimmedAudit > 0), JSON.stringify(events));
 
@@ -123,6 +127,12 @@ function makeStore(storageImpl) {
   const { doc: d2 } = S.createDoc(pat.id, "daily", pt);
   const src = S.lastVisitSource(pat.id, d2.id);
   check("lastVisitSource finds prior daily note excluding current draft", src && src.id === d1.id, src && src.id);
+
+  // An overdue draft never fills from a note written after it
+  const { doc: early } = S.createDoc(pat.id, "daily", pt);
+  early.createdAt = "2020-01-01T01:00:00.000Z";
+  check("lastVisitSource ignores notes written after the one being edited", S.lastVisitSource(pat.id, early.id) === null);
+  S.deleteDoc(early.id, pt);
 
   // Full-text document search
   const hits1 = S.searchDocuments("rotator cuff", { patientId: pat.id });
@@ -205,9 +215,31 @@ function makeStore(storageImpl) {
     syncSrc.includes("document.hidden") && syncSrc.includes("visibilitychange") && syncSrc.includes('"online"') && syncSrc.includes("authExpired"));
 }
 
+/* ---------------- 5. A push can add to the activity log, never shorten it ---------------- */
+async function auditIsAppendOnly() {
+  const { startServer } = require("./helpers/server.js");
+  const srv = await startServer({ THERACHART_DEMO_LOGINS: "1" });
+  try {
+    const token = (await srv.demoSignIn("u-maria")).data.token;
+    const read = async () => (await srv.call("/api/state", { token })).data;
+    const cur = await read();
+    const before = cur.state.audit;
+    const added = { time: new Date().toISOString(), userId: "u-maria", clinicId: "clinic-demo", action: "test-row", detail: "from a trimmed device" };
+    const state = { ...cur.state, audit: before.slice(-1).concat(added) };
+    const put = await srv.call("/api/state", { method: "PUT", token, body: { baseRev: cur.rev, state } });
+    const after = (await read()).state.audit;
+    check("a device that trimmed its log can still sync", put.status === 200, `-> ${put.status}`);
+    check("a trimmed push keeps every row the server had", before.length > 1 && before.every((b) => after.some((a) => a.time === b.time && a.action === b.action && a.detail === b.detail)),
+      `${before.length} before, ${after.length} after`);
+    check("a trimmed push still adds its new row, once", after.filter((a) => a.action === "test-row").length === 1);
+  } finally { srv.stop(); }
+}
+
+auditIsAppendOnly().catch((e) => failures.push(`✗ audit push check crashed: ${e.message}`)).then(() => {
 if (failures.length) {
   console.error(`\nTheraChart reliability & clinical checker: ${passed} passed, ${failures.length} FAILED\n`);
   failures.forEach((f) => console.error(f));
   process.exit(1);
 }
 console.log(`TheraChart reliability & clinical checker: ${passed}/${passed} checks passed`);
+});

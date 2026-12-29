@@ -475,25 +475,31 @@
   let storageErrorHook = null; // UI subscribes to local-storage quota warnings
   let storageError = null;
   let importing = false;
+  let auditTrimmed = false; // this device's saved copy holds only recent audit rows
 
   function save() {
     const hadErr = !!storageError;
     try {
       backend.setItem(KEY, JSON.stringify(state));
       storageError = null;
+      auditTrimmed = false;
       if (hadErr && storageErrorHook) storageErrorHook(null);
     } catch (e) {
-      // Short-term quota relief: if localStorage is full, trim older audit rows
-      // on this device and retry once before alerting the user.
+      /* Short-term quota relief: if localStorage is full, save a copy holding
+         only the recent audit rows and retry once before alerting the user.
+         Only the SAVED COPY is trimmed. `state` is what the sync layer pushes,
+         so trimming it would shorten the clinic's log on the server too. */
       let recovered = false;
       if (state && Array.isArray(state.audit) && state.audit.length > 200) {
         const trimmed = state.audit.length - 200;
-        state.audit = state.audit.slice(-200);
         try {
-          backend.setItem(KEY, JSON.stringify(state));
+          backend.setItem(KEY, JSON.stringify({ ...state, audit: state.audit.slice(-200) }));
           storageError = null;
           recovered = true;
-          if (storageErrorHook) storageErrorHook({ recovered: true, trimmedAudit: trimmed });
+          // every later save trims again until space is freed: say so once
+          const news = !auditTrimmed || hadErr;
+          auditTrimmed = true;
+          if (news && storageErrorHook) storageErrorHook({ recovered: true, trimmedAudit: trimmed });
         } catch (_) { /* still over quota — fall through and warn */ }
       }
       if (!recovered) {
@@ -2144,10 +2150,13 @@
 
   /** Most recent prior clinical note for a patient with carry-forwardable content
       (treatment summary, plan, HEP exercises, or body-map pins). Used by Daily
-      Notes so clinicians can explicitly choose what to bring forward. */
+      Notes so clinicians can explicitly choose what to bring forward. A note
+      written after the one being edited is never "last visit": an overdue
+      Tuesday draft must not fill from Thursday. */
   function lastVisitSource(patientId, excludeDocId) {
+    const current = excludeDocId ? getDoc(excludeDocId) : null;
     const prior = docsFor(patientId)
-      .filter((d) => d.id !== excludeDocId && (d.type === "daily" || d.type === "eval" || d.type === "progress"))
+      .filter((d) => d.id !== excludeDocId && (!current || d.createdAt <= current.createdAt) && (d.type === "daily" || d.type === "eval" || d.type === "progress"))
       .slice()
       .reverse();
     for (const d of prior) {
