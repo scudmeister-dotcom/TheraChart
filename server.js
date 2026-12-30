@@ -32,6 +32,7 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const zlib = require("zlib");
+const { promisify } = require("util");
 const { execFile } = require("child_process"); // local-dev gcloud credential only
 
 const PORT = Number(process.env.PORT || 8080);
@@ -1371,6 +1372,76 @@ function json(res, code, obj) {
   });
 }
 
+/* The app's own files: compressed, and not sent again until they change.
+
+   The scripts and styles are about 1.6 MB as written, and used to travel that
+   way on every launch: no compression, and no ETag, so `no-cache` ("check with
+   me first") had nothing to check with and the whole app came down again. On a
+   phone's connection that was most of the wait to open it.
+
+   Now each file carries a tag made from its CONTENT — not its date, which a
+   container build rewrites — and a browser that already has that version gets
+   an empty 304. The compressed copy is made once per file and kept in memory;
+   an edit changes the size or the date and drops it, so local development still
+   sees every change on reload. Pictures and fonts are already compressed. */
+const TEXT_FILES = new Set([".html", ".js", ".css", ".webmanifest", ".svg"]);
+const PACKERS = {
+  // quality 9: within a tenth of the maximum's size, for a thirtieth of the time
+  br: (buf) => promisify(zlib.brotliCompress)(buf, { params: {
+    [zlib.constants.BROTLI_PARAM_QUALITY]: 9, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: buf.length } }),
+  gzip: (buf) => promisify(zlib.gzip)(buf),
+};
+const clientFiles = new Map(); // full path -> { mtimeMs, size, tag, body, packed }
+
+async function clientFile(full, stat, isText) {
+  let f = clientFiles.get(full);
+  if (f && f.mtimeMs === stat.mtimeMs && f.size === stat.size) return f;
+  const body = await fs.promises.readFile(full);
+  const tag = `W/"${crypto.createHash("sha256").update(body).digest("base64url").slice(0, 22)}"`;
+  f = { mtimeMs: stat.mtimeMs, size: stat.size, tag, body: isText ? body : null, packed: {} };
+  clientFiles.set(full, f);
+  return f;
+}
+
+async function sendClientFile(req, res, full) {
+  const ext = path.extname(full).toLowerCase();
+  const isText = TEXT_FILES.has(ext);
+  const f = await clientFile(full, fs.statSync(full), isText);
+  const headers = {
+    "content-type": MIME[ext] || "application/octet-stream",
+    etag: f.tag,
+    // code is checked on every load, so a deploy is live at once; a picture or a
+    // font may be a day behind
+    "cache-control": isText ? "no-cache" : "public, max-age=86400",
+  };
+  if (isText) headers.vary = "accept-encoding";
+  const known = String(req.headers["if-none-match"] || "").split(",").map((t) => t.trim());
+  if (known.includes(f.tag)) { res.writeHead(304, headers); return res.end(); }
+  if (!isText) {
+    res.writeHead(200, headers);
+    const stream = fs.createReadStream(full);
+    stream.on("error", () => { try { res.destroy(); } catch { } });
+    return stream.pipe(res);
+  }
+  const accepts = String(req.headers["accept-encoding"] || "");
+  const how = f.body.length < GZIP_MIN_BYTES ? null
+    : /\bbr\b/i.test(accepts) ? "br" : /\bgzip\b/i.test(accepts) ? "gzip" : null;
+  let body = f.body;
+  if (how) {
+    try {
+      // kept as the promise, so a burst of first requests compresses once
+      body = await (f.packed[how] = f.packed[how] || PACKERS[how](f.body));
+      headers["content-encoding"] = how;
+    } catch (e) {               // never fail a page over compression
+      delete f.packed[how];
+      body = f.body;
+    }
+  }
+  headers["content-length"] = body.length;
+  res.writeHead(200, headers);
+  res.end(body);
+}
+
 /* Errors that reach a client must not carry internals. Node's messages
    routinely embed absolute filesystem paths, database hosts and storage bucket
    keys, and the top-level catch at the bottom of the request handler sits
@@ -2464,15 +2535,7 @@ const server = http.createServer(async (req, res) => {
         !isClientAsset(file.split(path.sep).join("/"))) {
       res.writeHead(404); return res.end("Not found");
     }
-    const ext = path.extname(full).toLowerCase();
-    const headers = { "content-type": MIME[ext] || "application/octet-stream" };
-    if (ext === ".html" || ext === ".js" || ext === ".css" || ext === ".webmanifest") {
-      headers["cache-control"] = "no-cache";
-    }
-    res.writeHead(200, headers);
-    const stream = fs.createReadStream(full);
-    stream.on("error", () => { try { res.destroy(); } catch { } });
-    stream.pipe(res);
+    return await sendClientFile(req, res, full);
   } catch (e) {
     fail(res, 500, "Something went wrong on the server.", e, req);
   }

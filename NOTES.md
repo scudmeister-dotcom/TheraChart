@@ -12,6 +12,72 @@ Requests Amador has made and parked for later, newest first. Pick the next one
 from here when asked "what's still open". Strike an item through (or delete it)
 once it ships.
 
+**Done 2026-12-30** (branch `claude/mobile-ux-polish-5a9ad1`) — Today: the phone's Home
+- ~~Home leads with the next patient~~ — at phone width Home opens on who is next and in
+  how long, what to know first (precautions, an unsigned earlier note, orders and other
+  overdue items, last visit's plan) and one button to start or continue the note. Then the
+  rest of the day, then search and the work queue. Desktop is unchanged.
+- *Who leads:* the first visit not finished with whose slot hasn't ended. A signed note or
+  a no-show moves on to the next. With nobody left, it leads with a visit still to write up.
+- *The front desk* gets Check in (with Undo) instead of a note button, and leads with
+  whoever hasn't arrived yet.
+- *Start daily note / Start evaluation:* an evaluation when the patient has no evaluation
+  or daily note on file, otherwise a daily note. Any other type is started from the chart.
+- *Today's visits* is not also a queue section or a tile on a phone; it leads the page.
+- ~~Wrong day before 8 AM~~ — "is there a note today?" and the date filters on notes read
+  the day in UTC, so in Manila a note written before 8 AM counted as yesterday's. Use
+  `dayOf()` in `app.js`, never `createdAt.slice(0, 10)`, for a day.
+
+**Done 2026-12-30** (branch `claude/mobile-ux-polish-5a9ad1`) — step-by-step notes on a phone
+- ~~One section at a time~~ — a draft note at phone width (720px and under) opens as
+  steps: Findings, each section, then Finish & sign. Previous / Next sit where the tab
+  bar was; the middle opens the list of steps, with what is done and what is empty.
+  Desktop, signed and read-only notes are unchanged.
+- *How it works:* nothing is moved or drawn twice. Every part of the note is on the page
+  and says which step it belongs to (`data-step`); the others are hidden. **A new card in
+  the note needs a `data-step`, or it shows on every step.** See STEP BY STEP in `app.js`.
+- *The way out:* the list has "Show the whole note on one page"; the device remembers it,
+  and a "Step by step" chip brings the steps back.
+- *With dictation on* (`THERACHART_DICTATION=1`) the note stays on one page, on purpose:
+  the recorder lives in the first step, and an open microphone must never be off screen.
+  Settle that before dictation comes back.
+- *Not yet tried on a real phone:* whether the keyboard stays up when Next moves from one
+  box to the next in the full-screen editor.
+
+**Done 2026-12-30** (branch `claude/mobile-ux-polish-5a9ad1`) — phone quick fixes
+- ~~Back~~ — the app's Back (and the breadcrumbs) now really go back, so the phone's
+  own Back no longer reopens the chart just left. An open pop-up has its own history
+  entry: the phone's Back closes it and nothing else. All of it is in one block at the
+  top of app.js ("THE PHONE'S OWN BACK"); a NEW full-screen layer needs a line in
+  `LAYERS` and a call to `layerOpened()`. `e2e/phone-basics.spec.js` covers it.
+- ~~Unsaved patient info~~ — Back, Escape and a tap outside now ask first; they used to
+  drop the edits.
+- ~~Loading~~ — app files go out compressed (1.6 MB → 0.42 MB) and are only sent again
+  when they change (ETag → 304). `cache-control` is still `no-cache`: a deploy is live
+  on the next load.
+- ~~Sign-in splash~~ — 1.5 s hold → about a third of a second.
+- ~~Visual bugs~~ — the grey band on the left edge (the closed assistant's shadow), and
+  the note's progress pill sliding over Back.
+- ~~Delete draft~~ — moved from beside Sign & lock to the very end of the note.
+- ~~Dashboard tiles~~ — tapping one while the page was still scrolling did nothing (the
+  redraw's scroll restore overwrote the jump). Found through a browser test that failed
+  now and then; it was the app, not the test.
+
+**Done 2026-12-30** (branch `claude/mobile-ux-polish-5a9ad1`) — pricing taken out, for now
+- ~~Remove all talk of pricing~~ — Amador: none in the website or the app for now.
+  Gone: the landing page's Pricing button and section, Facility Admin's Plan usage
+  and Your plan cards, and the operator's plan / visits-included controls. The
+  metering underneath (`store.monthUsage`, the plan settings) is untouched and still
+  tested, so the cards can come back from git history. PRICING.md is internal and
+  stays.
+- ~~Keep billing, with hypothetical amounts~~ — Visit time and Facility Admin say
+  "Hypothetical amounts … not real prices" at the top, tag each figure "example",
+  and the CSV column is "Hypothetical subtotal". When real prices are decided,
+  remove `hypoNotice` / `hypoPeso` in app.js.
+- ~~Delete-draft dialog, Deleted list~~ — no more "stays on your bill", "charged" or
+  "Plan usage"; they say only what the draft used.
+- *Left as is:* Terms of Service §8 (Fees). It names no amounts and is legal copy.
+
 **Done 2026-11-18** (branch `claude/document-upload-organization-925d0c`) — paper → digital, step 1
 - ~~Scan paper records~~ — its own tab, **Scan documents** (`#/scan`; sidebar and the
   phone tab bar). Amador: scan FIRST, choose the patient AFTER — never patient →

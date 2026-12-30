@@ -1,7 +1,7 @@
 /* Getting back OUT of the sign-in card.
 
    Someone who clicks "Sign in" from the landing page and then wants to read the
-   pricing or the walkthrough has to be able to return. There is no browser
+   pitch or the walkthrough has to be able to return. There is no browser
    Back to lean on — the landing/login split is one page swapping its own
    contents, not a navigation — so the card's own "← Back" is the ONLY way out.
    If its binding is ever dropped, the sign-in screen becomes a dead end and
@@ -46,7 +46,7 @@ test("the sign-in card can get back to the landing page", async ({ page }) => {
   await expect(page.locator("#emailInput")).toHaveCount(0);
 
   // 4. And the info the visitor came back for is reachable.
-  await expect(page.locator("#lpPricing")).toBeVisible();
+  await expect(page.locator("[data-open-walkthrough]").first()).toBeVisible();
 
   // 5. Round-trips, rather than working exactly once.
   await page.locator("#lpSignIn").click();
@@ -82,7 +82,7 @@ test("← Back still reaches the landing page on a returning browser", async ({ 
   await page.locator("#backToLanding").click();
   await expect(page.locator("#lpSignIn")).toBeVisible();
   await expect(page.locator("#emailInput")).toHaveCount(0);
-  await expect(page.locator("#lpPricing")).toBeVisible();
+  await expect(page.locator("[data-open-walkthrough]").first()).toBeVisible();
 
   // The flag is a guess about what the visitor wants; it must not be destroyed
   // by them exercising the choice, or the next visit forgets them.
@@ -139,4 +139,12 @@ test("#/signin opens the form directly", async ({ page }) => {
   await page.goto("/#/signin");
   await expect(page.locator("#emailInput")).toBeVisible();
   await expect(page.locator("#backToLanding")).toBeVisible();
+});
+
+/* Pricing is off the website until it is decided (2026-12-30). */
+test("the landing page says nothing about pricing", async ({ page }) => {
+  await freshLanding(page);
+  await expect(page.locator("#lpSignIn")).toBeVisible();
+  const text = await page.locator(".landing").innerText();
+  expect(text).not.toMatch(/₱|pricing|\bprices?\b|\/month|per month|past your plan|overage/i);
 });

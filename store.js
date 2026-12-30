@@ -112,7 +112,7 @@
           referringPhysician: "Dr. R. Cruz (Ortho)",
           precautions: "Penicillin — rash. Latex sensitivity (use nitrile gloves). No overhead loading past 90° until cleared by Dr. Cruz.",
           emergencyContact: { name: "Marites Bautista", relationship: "Spouse", phone: "+63 917 555 0111" },
-          insurance: { provider: "PhilHealth", memberId: "PH-4451-2231", notes: "Co-pay ₱150/visit" },
+          insurance: { provider: "PhilHealth", memberId: "PH-4451-2231", notes: "Co-pay collected each visit" },
           authorization: { visitsAuthorized: 18, expiresOn: t(46, 12, 0).slice(0, 10), reference: "AUTH-88213" },
           /* One actioned order and one still outstanding, so the chart shows
              both states and the needs-attention item has something to raise. */
@@ -1132,7 +1132,7 @@
        suspended clinic never hands back a "wrong password" to chase. */
     if (!clinicActive(recClinic(user))) {
       audit(user.id, "login-denied", "clinic suspended");
-      return "This clinic's subscription is on hold. Your records are safe — contact TheraChart to reactivate.";
+      return "This clinic's account is on hold. Your records are safe — contact TheraChart to reactivate.";
     }
     if (!verifyCredential(user, secret)) {
       audit(user.id, "login-denied", "wrong password");

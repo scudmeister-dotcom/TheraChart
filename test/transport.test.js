@@ -1,4 +1,5 @@
-/* TheraChart transport checker — response compression.
+/* TheraChart transport checker — response compression, and not re-sending the
+   app's own files to a browser that already has them.
 
    /api/state returns the clinic's entire record set, and a device refetches it
    whenever the revision moves (sync.js polls /api/rev every 6s). Uncompressed,
@@ -100,6 +101,40 @@ function rawGet(base, path, headers) {
     r.check("compression achieves at least 2x on the seed state",
       plain.body.length / gz.body.length >= 2,
       `${(plain.body.length / gz.body.length).toFixed(1)}x`);
+
+    /* ---------------- the app's own files ----------------
+       About 1.6 MB of script and style. They went out uncompressed and with no
+       ETag, so every launch on a phone downloaded the whole app again. */
+    const onDisk = require("fs").readFileSync(require("path").join(__dirname, "..", "app.js"));
+    const br = await rawGet(s.base, "/app.js", { "accept-encoding": "gzip, deflate, br" });
+    const gzApp = await rawGet(s.base, "/app.js", { "accept-encoding": "gzip" });
+    const rawApp = await rawGet(s.base, "/app.js", {});
+    r.check("app.js is Brotli when offered, and unpacks to the file on disk",
+      br.headers["content-encoding"] === "br" && zlib.brotliDecompressSync(br.body).equals(onDisk));
+    r.check("app.js is gzip when that is all that's offered, and unpacks to the file on disk",
+      gzApp.headers["content-encoding"] === "gzip" && zlib.gunzipSync(gzApp.body).equals(onDisk));
+    r.check("app.js is sent as written to a client that takes neither",
+      rawApp.headers["content-encoding"] === undefined && rawApp.body.equals(onDisk));
+    r.check("compression takes app.js to under a third", br.body.length * 3 < onDisk.length && gzApp.body.length * 3 < onDisk.length,
+      `${onDisk.length} -> ${br.body.length} br, ${gzApp.body.length} gzip`);
+    r.check("a shared cache is told the copies differ", /accept-encoding/i.test(br.headers.vary || ""), br.headers.vary);
+    r.check("content-length matches what was sent", Number(br.headers["content-length"]) === br.body.length);
+
+    const again = await rawGet(s.base, "/app.js", { "accept-encoding": "br", "if-none-match": br.headers.etag });
+    r.check("a browser that already has this version gets an empty 304",
+      again.status === 304 && again.body.length === 0, `status ${again.status}, ${again.body.length} bytes`);
+    r.check("…and is still told to check every time, so a deploy is live at once",
+      br.headers["cache-control"] === "no-cache" && again.headers["cache-control"] === "no-cache");
+    const older = await rawGet(s.base, "/app.js", { "accept-encoding": "br", "if-none-match": 'W/"an-older-version"' });
+    r.check("a browser with an older version gets the new file", older.status === 200 && older.body.length === br.body.length);
+    const page = await rawGet(s.base, "/", { "accept-encoding": "br" });
+    r.check("different files carry different tags", !!page.headers.etag && page.headers.etag !== br.headers.etag);
+    r.check("the security headers are still on a compressed page", /default-src/.test(page.headers["content-security-policy"] || ""));
+    const icon = await rawGet(s.base, "/icons/icon-192.png", { "accept-encoding": "br" });
+    r.check("a picture is not compressed again, and may be kept a while",
+      icon.headers["content-encoding"] === undefined && /max-age=\d+/.test(icon.headers["cache-control"] || ""), JSON.stringify(icon.headers));
+    const secret = await rawGet(s.base, "/server.js", { "accept-encoding": "br" });
+    r.check("server code is still not served", secret.status === 404, `status ${secret.status}`);
   } finally { s.stop(); }
 
   /* ---------------- dictation model + languages ----------------

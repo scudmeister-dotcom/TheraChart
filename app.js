@@ -53,6 +53,11 @@
   const fmtTime = (iso) =>
     iso ? new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "—";
   const fmtDT = (iso) => (iso ? `${fmtDate(iso)} · ${fmtTime(iso)}` : "—");
+  // "Oct 29", with the year only when it isn't this one
+  const fmtShortDate = (iso) => {
+    const d = new Date(asLocalDay(iso));
+    return d.toLocaleDateString([], { month: "short", day: "numeric", ...(d.getFullYear() === new Date().getFullYear() ? {} : { year: "numeric" }) });
+  };
   // "Oct 29 · 7:00 AM" — the year only when it isn't this one, for tight tables
   const fmtShortDT = (iso) => {
     if (!iso) return "—";
@@ -73,10 +78,19 @@
       maximumFractionDigits: 2,
     })}`;
   };
+  /* Billing is shown with made-up amounts for now: real prices are not decided.
+     Every screen or file that shows a billing amount says so — the notice at
+     the top, and a tag beside the figure, because a notice scrolls away and a
+     downloaded sheet never had one. */
+  const hypoNotice = `<div class="banner warn hypo-notice" role="note"><b>Hypothetical amounts.</b> The peso figures on this page are made-up examples that show how billing works. They are not real prices.</div>`;
+  const hypoPeso = (n) => `${peso(n)}<small class="hypo-tag">example</small>`;
   // local calendar date (UTC slices shift the date near midnight in +/- zones)
   const localIso = (d) =>
     `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   const todayIso = () => localIso(new Date());
+  /* The day a timestamp falls on HERE. Its first ten characters are the day in
+     London: in Manila a note written before 8 AM would count as yesterday's. */
+  const dayOf = (iso) => localIso(new Date(asLocalDay(iso)));
   const nowTime = () =>
     new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   const initials = (name) =>
@@ -130,19 +144,137 @@
     requestAnimationFrame(() => window.scrollTo(0, scrollMem[hash || "#/dashboard"] || 0));
   }
 
+  /* ================= THE PHONE'S OWN BACK =================
+     Android's Back button and the iPhone's edge swipe walk the browser's
+     history, so that history has to match what is on screen. Two rules:
+
+     1. The app's Back GOES back. It used to set the previous screen's address,
+        which adds a new entry: the phone's Back then reopened the chart you had
+        just left.
+     2. An open pop-up is an entry of its own, so the phone's Back closes it and
+        nothing else, instead of changing the page behind it.
+
+     Each entry is stamped with how deep it is (n), the addresses under it
+     (trail, nearest last) and whether it is a pop-up's entry (sheet). Closing a
+     pop-up any other way leaves its entry behind, unused: it shows the same
+     page, the next pop-up reuses it, and Back steps over it. Removing it there
+     and then would mean an asynchronous history.back() racing whatever screen
+     the same tap opens next, and losing that race loses the tap. */
+  const TRAIL_MAX = 60;
+  const homeHash = (h) => (h === "" || h === "#" || h === "#/" ? "#/dashboard" : h);
+  const stampOf = () => { const s = history.state; return s && Array.isArray(s.trail) ? s : null; };
+  const writeStamp = (how, stamp, hash) => {
+    try { history[how](stamp, "", hash); return true; } catch (_) { return false; } // Safari rate-limits these
+  };
+  let entry = stampOf();
+  if (!entry) { entry = { n: 0, trail: [], sheet: false }; writeStamp("replaceState", entry); }
+  let entryHash = location.hash;
+  let newestEntry = entry.n;
+  let goingBack = null; // the pending fallback of a Back that is still on its way
+  const entryAbove = (sheet) => ({
+    n: entry.n + 1, sheet, trail: [...entry.trail, entry.sheet ? null : entryHash].slice(-TRAIL_MAX),
+  });
+
+  /* What is open over the page, topmost first, and how each one closes. Read
+     from the page itself, so a layer a redraw took away can't swallow a Back. */
+  const clickOn = (id) => () => { const b = document.getElementById(id); if (b) b.click(); };
+  const LAYERS = [
+    ["#modalRoot .modal", () => dismissModal()],
+    ["#focusEdBackdrop", () => closeFocusOverlay && closeFocusOverlay()],
+    ["#bugBackdrop:not([hidden])", clickOn("bugCancel")],
+    ["#wtBackdrop:not([hidden])", clickOn("wtClose")],
+    ["#assistantDrawer.open", clickOn("asstClose")],
+  ];
+  const topLayer = () => LAYERS.find(([sel]) => document.querySelector(sel));
+
+  // call when something opens over the page
+  function layerOpened() {
+    syncEntry();
+    if (entry.sheet) return; // stacked on, or reusing, an entry that is already there
+    const above = entryAbove(true);
+    if (!writeStamp("pushState", above)) return;
+    entry = above;
+    newestEntry = entry.n;
+  }
+
+  /* Catch up with wherever the browser now is. Runs on popstate and again on
+     hashchange (not every browser fires the first for a link), and does nothing
+     the second time. */
+  function syncEntry() {
+    const now = stampOf();
+    if (!now) {
+      // no stamp: a link just made this entry — or re-made the current one,
+      // which is what a link to the address you are already at does
+      if (location.hash !== entryHash) { entry = entryAbove(false); newestEntry = entry.n; }
+      entryHash = location.hash;
+      writeStamp("replaceState", entry);
+      return;
+    }
+    if (now.n === entry.n) return;
+    clearTimeout(goingBack); goingBack = null;
+    const was = entry;
+    entry = now;
+    entryHash = location.hash;
+    if (now.n > was.n) { if (now.sheet && now.n < newestEntry) history.go(1); return; } // Forward, over a closed pop-up
+    if (now.sheet) {                                                                   // Back, over a closed pop-up
+      entry = { ...now, sheet: false }; // so arriving on the page under it isn't read as leaving a pop-up
+      history.go(-1);
+      return;
+    }
+    if (!was.sheet || now.n !== was.n - 1) return;                                     // Back, to another screen
+    const layer = topLayer();
+    if (!layer) { history.go(-1); return; } // it was closed already: carry on to the screen before
+    if (!idleLocked) layer[1]();
+    if (topLayer()) history.go(1);          // locked, unsaved changes, or another layer under it
+  }
+  window.addEventListener("popstate", syncEntry);
+  window.addEventListener("hashchange", syncEntry);
+
+  // change the address of the entry we are on, without adding one; false if the
+  // browser refused, and the caller should go there the ordinary way
+  function swapAddress(hash) {
+    const swapped = { ...entry, sheet: false };
+    if (!writeStamp("replaceState", swapped, hash)) return false;
+    entry = swapped;
+    entryHash = location.hash;
+    return true;
+  }
+  // the app's own Back: really go back when that screen is behind us
+  function goBackTo(hash) {
+    if (goingBack) return; // a second tap while the first is on its way
+    syncEntry();
+    const at = entry.trail.map((h) => (h === null ? null : homeHash(h))).lastIndexOf(homeHash(hash));
+    if (at >= 0) {
+      goingBack = setTimeout(() => { goingBack = null; location.hash = hash; }, 800); // never a dead button
+      history.go(at - entry.trail.length);
+      return;
+    }
+    // opened from a link or a reload: that screen takes this one's place
+    const oldURL = location.href;
+    if (!swapAddress(hash)) { location.hash = hash; return; }
+    window.dispatchEvent(new HashChangeEvent("hashchange", { oldURL, newURL: location.href }));
+  }
+
   /* Every app modal is a real dialog: announced as one and named by its
      heading, focus moves in on open (first field, else the dialog itself),
      Tab cycles inside it, Escape dismisses it the same as a backdrop click,
      and focus goes back to whatever opened it. Callers that want a different
      starting point (a Confirm button) still just .focus() it after this. */
   let modalOpener = null;
+  let modalSettle = null; // tells whoever is waiting on this modal that it went away unanswered
+  let modalCancel = null; // a form's own way out, when it has unsaved changes to ask about
+  // put away without an answer: the backdrop, Escape, or the phone's Back
+  function dismissModal() { if (modalCancel) modalCancel(); else closeModal(); }
   const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
   function showModal(html) {
+    if (modalSettle) closeModal(); // a question this one replaces is answered "no"
+    modalCancel = null;
     if (!modalRoot.querySelector(".modal")) modalOpener = document.activeElement;
     modalRoot.innerHTML = `<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" tabindex="-1">${html}</div></div>`;
     modalRoot.querySelector(".modal-backdrop").addEventListener("click", (e) => {
-      if (e.target.classList.contains("modal-backdrop")) closeModal();
+      if (e.target.classList.contains("modal-backdrop")) dismissModal();
     });
+    layerOpened();
     const m = modalRoot.querySelector(".modal");
     const head = m.querySelector("h1, h2, h3");
     if (head) { head.id = head.id || "modalTitle"; m.setAttribute("aria-labelledby", head.id); }
@@ -151,8 +283,11 @@
   }
   function closeModal() {
     modalRoot.innerHTML = "";
+    modalCancel = null;
     if (modalOpener && modalOpener.isConnected) modalOpener.focus();
     modalOpener = null;
+    const settle = modalSettle; modalSettle = null;
+    if (settle) settle();
   }
 
   /* Accessible replacement for browser confirm(): clear verbs, styled buttons,
@@ -171,12 +306,8 @@
       m.querySelector("#cmCancel").addEventListener("click", () => done(false));
       m.querySelector("#cmOk").addEventListener("click", () => done(true));
       m.querySelector(danger ? "#cmCancel" : "#cmOk").focus();
-      const bd = modalRoot.querySelector(".modal-backdrop");
-      if (bd) bd.addEventListener("click", (e) => { if (e.target === bd) done(false); });
-      const onEsc = (e) => {
-        if (e.key === "Escape") { document.removeEventListener("keydown", onEsc, true); done(false); }
-      };
-      document.addEventListener("keydown", onEsc, true);
+      // however it goes away — backdrop, Escape, Back, a redraw — that is a "no"
+      modalSettle = () => done(false);
     });
   }
 
@@ -364,6 +495,7 @@
       if (sourceTa.matches && sourceTa.matches("textarea[data-field]")) autoSizeNoteTa(sourceTa);
     };
     closeFocusOverlay = close;
+    layerOpened();
     cleanupChrome = bindFocusOverlayChrome(backdrop, card, close, { readOnly });
 
     const triggerAction = () => {
@@ -662,6 +794,7 @@
       document.body.classList.remove("focus-ed-open");
     };
     closeFocusOverlay = close;
+    layerOpened();
     cleanupChrome = bindFocusOverlayChrome(backdrop, card, close, { readOnly: false });
 
     const onKey = (e) => {
@@ -874,7 +1007,7 @@
   document.addEventListener("keydown", (e) => {
     const m = modalRoot.querySelector(".modal");
     if (!m) return;
-    if (e.key === "Escape") { e.stopImmediatePropagation(); closeModal(); return; }
+    if (e.key === "Escape") { e.stopImmediatePropagation(); dismissModal(); return; }
     if (e.key !== "Tab") return;
     const items = [...m.querySelectorAll(FOCUSABLE)].filter((el) => el.offsetParent !== null);
     if (!items.length) { e.preventDefault(); m.focus(); return; }
@@ -1116,8 +1249,8 @@
 
   /* Has anyone ever signed in on this browser? That, and not "has been here
      before", is what decides whether a logged-out visitor sees the marketing
-     page or the sign-in form. A visitor who read the landing, looked at the
-     prices and left still has no account, so on their next visit the pitch is
+     page or the sign-in form. A visitor who read the landing
+     and left still has no account, so on their next visit the pitch is
      still the right page — sending them to a sign-in form they cannot use was
      losing exactly the person the page is for. Someone who has signed in wants
      the form, so once it is set the flag stays set, including through sign-out.
@@ -1150,7 +1283,7 @@
 
   /* A hash that names an actual app screen — a bookmark or a shared link that
      genuinely wants the app, so it still opens the sign-in form for a stranger.
-     Deliberately a list of routes rather than "any hash": a leftover #pricing
+     Deliberately a list of routes rather than "any hash": a leftover anchor
      from the landing page is not a request to sign in. */
   const APP_ROUTES = /^#\/(dashboard|drafts|patients|patient|intake|doc|calendar|scan|privacy|facility|clinics|profile)\b/;
 
@@ -1313,7 +1446,7 @@
            later filter change isn't undone by the next render. */
         if (/[?&]show=unbilled\b/.test(hash)) {
           Object.assign(visitTimeState, { show: "unbilled", range: "all", anchor: null, therapist: "all", open: null });
-          history.replaceState(null, "", "#/visit-time");
+          swapAddress("#/visit-time");
           return renderShell("#/visit-time", visitTimeView(user), user, bindVisitTime);
         }
         return renderShell(hash, visitTimeView(user), user, bindVisitTime);
@@ -1329,16 +1462,28 @@
         return renderShell(hash, clinicsView(user), user, bindClinics);
       }
       if (route === "profile") return renderShell(hash, profileView(user), user, bindProfile);
-      location.hash = "#/dashboard";
+      // an address with no screen (the sign-in form, once signed in): replaced,
+      // because adding the dashboard after it would trap Back between the two
+      return enterApp();
     } catch (err) {
       renderCrashCard(err, user);
     }
   }
 
+  /* Signed in: the dashboard takes the sign-in form's place in the history, so
+     Back never lands on a form the user has already filled in. */
+  function enterApp() {
+    if (!swapAddress("#/dashboard")) { location.hash = "#/dashboard"; return; } // hashchange draws it
+    render();
+    focusRouteHeading();
+  }
+
   /* Brief branded splash shown right after a successful sign-in — the logo,
-     product name and facility, held for a beat before the app appears. It's a
-     standard "welcome" moment; kept short so it never feels like a wait. The
-     app renders underneath while the splash fades, so the reveal is the app. */
+     product name and facility. It covers the swap from the form to the app and
+     nothing more: up for as long as it takes to fade in, then the app is drawn
+     underneath and it fades away. It used to hold for 1.5 seconds, which is a
+     wait at the start of every shift. */
+  const SPLASH_MS = 320, SPLASH_REDUCED_MS = 120;
   function showSplash(done) {
     const reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     const el = document.createElement("div");
@@ -1350,7 +1495,6 @@
         <div class="splash-logo">${LOGO_MARK}</div>
         <div class="splash-name">TheraChart EMR</div>
         <div class="splash-sub">${esc(S.currentClinicName())}</div>
-        <div class="splash-bar"><span></span></div>
       </div>`;
     document.body.appendChild(el);
     // Next frame so the fade-in transition actually runs from opacity 0.
@@ -1367,8 +1511,7 @@
       el.addEventListener("transitionend", remove, { once: true });
       setTimeout(remove, 500); // backstop if transitionend never fires
     };
-    // Reduced-motion users get a much shorter hold and no animation flourish.
-    setTimeout(finish, reduce ? 350 : 1500);
+    setTimeout(finish, reduce ? SPLASH_REDUCED_MS : SPLASH_MS);
   }
 
   /* Where the current visit to a chart began. Opening a patient from the
@@ -1646,8 +1789,13 @@
        dashboard, not to the patient's chart); otherwise one step up the trail. */
     if (back) back.addEventListener("click", () => {
       const prev = crumbs.slice(0, -1).find((c) => c.hash === prevHash);
-      location.hash = (prev || crumbs[crumbs.length - 2]).hash;
+      goBackTo((prev || crumbs[crumbs.length - 2]).hash);
     });
+    app.querySelectorAll("a.crumb").forEach((a) => a.addEventListener("click", (e) => {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; // a new tab is still a new tab
+      e.preventDefault();
+      goBackTo(a.getAttribute("href"));
+    }));
     if (bind) bind(user);
     if (drawerPid) wireAssistantDrawer(drawerPid, user);
     restoreScroll(hash);
@@ -1673,7 +1821,7 @@
       drawer.classList.toggle("open", open);
       backdrop.classList.toggle("open", open);
       drawer.setAttribute("aria-hidden", open ? "false" : "true");
-      if (open) { const inp = drawer.querySelector("#asstInput"); if (inp) inp.focus(); }
+      if (open) { layerOpened(); const inp = drawer.querySelector("#asstInput"); if (inp) inp.focus(); }
     };
     [document.getElementById("assistantLaunch"), document.getElementById("assistantLaunchM")]
       .forEach((b) => b && b.addEventListener("click", () => setOpen(true)));
@@ -1769,27 +1917,6 @@
     });
   }
 
-/* Scroll to the price list rather than link to it.
-
-   An <a href="#pricing"> writes that into location.hash, and this app routes on
-   the hash — so a logged-out visitor who clicked Pricing and then reloaded, or
-   shared the URL they were looking at, got the sign-in screen instead of the
-   prices.
-
-   Delegated from the document rather than bound to the button, because the
-   landing is drawn by assigning innerHTML and any redraw would take a
-   button-bound listener with it. Defensive rather than a fix for something
-   observed: the failure that prompted this turned out to be an automated
-   browser that does not animate behavior:"smooth" at all, so the handler was
-   running and the scroll simply never rendered. Kept because delegation costs
-   nothing here and removes the whole class of problem. */
-  document.addEventListener("click", (e) => {
-    const hit = e.target.closest && e.target.closest("#lpPricing");
-    if (!hit) return;
-    const sec = document.getElementById("pricing");
-    if (sec) sec.scrollIntoView({ behavior: "smooth", block: "start" });
-  });
-
   function renderLanding() {
     // dictation is paused unless the server turns it on; the page only
     // promises what the app in front of the visitor actually does
@@ -1807,19 +1934,6 @@
         <h3>${title}</h3>
         <p>${body}</p>
       </div>`;
-    /* One rung of the ladder. `visits` is what the plan includes; the per-visit
-       figure is shown because it is the thing a clinic owner can actually check
-       against their own book, and because it falls at every rung — the ladder
-       has to reward growing into it. */
-    const tier = (name, price, visits, who, featured) => `
-      <div class="lp-tier${featured ? " featured" : ""}">
-        ${featured ? '<div class="lp-tier-flag">Most clinics</div>' : ""}
-        <div class="lp-tier-name">${name}</div>
-        <div class="lp-tier-price">${peso(price)}<span>/month</span></div>
-        <div class="lp-tier-visits"><b>${visits.toLocaleString("en-PH")}</b> documented visits included</div>
-        <div class="lp-tier-rate">${peso(Number((price / visits).toFixed(2)))} a visit</div>
-        <div class="lp-tier-who">${who}</div>
-      </div>`;
     setTitle("");
     app.innerHTML = `
 <div class="landing">
@@ -1830,7 +1944,6 @@
       <div><b>TheraChart</b><span class="lp-nav-sub">EMR</span></div>
     </div>
     <div class="lp-nav-actions">
-      <button class="lp-nav-link" id="lpPricing" type="button">Pricing</button>
       <button class="btn primary" id="lpSignIn">Sign in</button>
     </div>
   </header>
@@ -1921,7 +2034,7 @@
 
   <section class="lp-start" id="getting-started">
     <h2 class="lp-section-title">What it takes to start</h2>
-    <p class="lp-privacy-lead">The practical questions, before the price. Nothing here needs an IT person.</p>
+    <p class="lp-privacy-lead">The practical questions. Nothing here needs an IT person.</p>
     <div class="lp-start-grid">
       <div class="lp-start-card">
         <h3>${voice ? "A browser and a microphone" : "Just a browser"}</h3>
@@ -1949,38 +2062,6 @@
     </div>
     <div class="lp-start-foot">Setting up a new clinic is a short conversation with us rather than a form —
       we create the clinic and its first administrator, and your team requests their own accounts from there.</div>
-  </section>
-
-  <section class="lp-pricing" id="pricing">
-    <h2 class="lp-section-title">Pricing</h2>
-    <p class="lp-pricing-lead">One price per clinic, not per therapist. ${voice ? "Every plan includes the AI — dictation, the note it writes, the chart review and the assistant." : "Every plan includes the optional AI — note polish, the chart review and the assistant."} Add as many staff as you need.</p>
-
-    <div class="lp-tiers">
-      ${tier("Solo", 3450, 130, "A single practitioner starting out.", false)}
-      ${tier("Practice", 6700, 260, "Two or three therapists sharing a front desk.", true)}
-      ${tier("Clinic", 10900, 450, "A full schedule across several rooms.", false)}
-      ${tier("Group", 32900, 1450, "Several branches under one organisation.", false)}
-    </div>
-
-    ${voice ? `<div class="lp-price-notes">
-      <div class="lp-price-note">
-        <b>Two things are included, counted separately.</b> A visit counts once, whether the note was dictated or typed. Dictation is a <b>single monthly pool</b> — your visits × 6 minutes, yours in full from the 1st — so it makes no difference whether you do many short visits or a few long evaluations. You are only past your plan on the one you actually exceed.
-      </div>
-      <div class="lp-price-note">
-        <b>Only speech is counted.</b> Pauses cost nothing, and a microphone left open in a quiet room costs nothing. Nothing is ever cut off mid-sentence.
-      </div>
-      <div class="lp-price-note">
-        <b>Past your plan:</b> ₱42 per extra visit, ₱7 per extra dictation minute. Both reset monthly and neither rolls over. Going over is meant to be a signal rather than a bill — if it happens two months running, move up a plan.
-      </div>
-    </div>` : `<div class="lp-price-notes">
-      <div class="lp-price-note">
-        <b>Priced by visits.</b> A visit counts once, however long the note. You are only past your plan when you actually exceed your visits for the month.
-      </div>
-      <div class="lp-price-note">
-        <b>Past your plan:</b> ₱42 per extra visit. It resets monthly and does not roll over. Going over is meant to be a signal rather than a bill — if it happens two months running, move up a plan.
-      </div>
-    </div>`}
-    <div class="lp-price-foot">Prices in Philippine pesos, per clinic per month. No per-seat fee and no separate charge for AI.</div>
   </section>
 
   <section class="lp-final">
@@ -2243,7 +2324,7 @@ ${walkthroughMarkup()}`;
           return;
         }
         closeModal();
-        showSplash(() => { location.hash = "#/dashboard"; render(); });
+        showSplash(enterApp);
       }));
   }
 
@@ -2307,6 +2388,7 @@ ${walkthroughMarkup()}`;
       back.querySelectorAll("[data-sev]").forEach((b) => b.classList.toggle("on", b.dataset.sev === severity));
       showCtx();
       back.hidden = false;
+      layerOpened();
       $("bugSummary").focus();
     };
     const close = () => { back.hidden = true; };
@@ -2586,6 +2668,7 @@ ${walkthroughMarkup()}`;
     const open = () => {
       back.hidden = false;
       document.body.style.overflow = "hidden";
+      layerOpened();
       show(0);
       document.getElementById("wtNext").focus();
     };
@@ -2750,7 +2833,7 @@ ${walkthroughMarkup()}`;
       const fail = await Promise.resolve(S.login(email, pinEl.value));
       if (fail) { err.style.color = "var(--danger)"; err.textContent = fail; return; }
       // A brief branded splash marks the transition, then the app appears.
-      showSplash(() => { location.hash = "#/dashboard"; render(); });
+      showSplash(enterApp);
     };
     document.getElementById("loginBtn").addEventListener("click", doLogin);
     [emailEl, pinEl].forEach((el) => el.addEventListener("keydown", (e) => { if (e.key === "Enter") doLogin(); }));
@@ -2770,7 +2853,7 @@ ${walkthroughMarkup()}`;
         if (err) err.textContent = fail;
         return;
       }
-      showSplash(() => { location.hash = "#/dashboard"; render(); });
+      showSplash(enterApp);
     }));
     /* Request an account. The reply is deliberately the same whether or not the
        address is already known — the server decides that, and the wording here
@@ -2890,7 +2973,7 @@ ${walkthroughMarkup()}`;
       if (err) { err.style.color = "var(--muted)"; err.textContent = "Signing in with Google…"; }
       const fail = await window.TheraSync.googleLogin(resp.credential);
       if (fail) { if (err) { err.style.color = "var(--danger)"; err.textContent = fail; } return; }
-      showSplash(() => { location.hash = "#/dashboard"; render(); });
+      showSplash(enterApp);
     };
     const draw = () => {
       const wrap = document.getElementById("googleBtnWrap");
@@ -2913,6 +2996,8 @@ ${walkthroughMarkup()}`;
       setTimeout(() => clearInterval(t), 5000);
     }
   }
+
+  const phoneWidth = window.matchMedia("(max-width: 720px)"); // the phone layout's own breakpoint
 
   /* ================= DASHBOARD ================= */
 
@@ -2939,13 +3024,23 @@ ${walkthroughMarkup()}`;
      payer or a covering therapist may already be missing. */
   const DRAFT_OVERDUE_DAYS = 2;
 
+  // today's visits in time order, each with the note written for it so far
+  function visitsToday(scope) {
+    const today = todayIso(), docs = S.documents().filter((d) => dayOf(d.createdAt) === today);
+    return S.apptsOn(today).filter((a) => a.status !== "cancelled" && (scope === "clinic" || a.therapistId === scope))
+      .sort((a, b) => (a.start < b.start ? -1 : 1))
+      .map((appt) => ({
+        appt,
+        note: docs.filter((d) => d.patientId === appt.patientId).sort((x) => (x.status === "signed" ? -1 : 1))[0] || null,
+      }));
+  }
+
   /* Everything the dashboard needs, computed once per render and filtered to
      the chosen scope. The patient-level items come from needsAttention() — the
      same checklist the patient chart shows — so the two can never disagree
      about what is outstanding. */
   function workload(user, scope) {
     const owns = (id) => scope === "clinic" || id === scope;
-    const today = todayIso();
     const patients = S.patients();
     const docs = S.documents();
 
@@ -2953,13 +3048,7 @@ ${walkthroughMarkup()}`;
       .sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1)); // oldest first: the most overdue leads
     const overdueDrafts = drafts.filter((d) => daysSince(d.createdAt) >= DRAFT_OVERDUE_DAYS);
 
-    const visits = S.apptsOn(today).filter((a) => a.status !== "cancelled" && owns(a.therapistId))
-      .sort((a, b) => (a.start < b.start ? -1 : 1))
-      .map((a) => {
-        const note = docs.filter((d) => d.patientId === a.patientId && d.createdAt.slice(0, 10) === today)
-          .sort((x, y) => (x.status === "signed" ? -1 : 1))[0] || null;
-        return { appt: a, note };
-      });
+    const visits = visitsToday(scope);
     // a no-show has nothing to write up
     const visitsNoNote = visits.filter((v) => !v.note && v.appt.status !== "no-show");
 
@@ -3086,11 +3175,158 @@ ${walkthroughMarkup()}`;
     return items.slice();
   }
 
+  /* ================= TODAY (the phone's Home) =================
+     Between patients there is time for one question: who is next, and what do I
+     need to know. So on a phone Home opens on that, then the rest of the day,
+     and the work queue comes after. The desktop dashboard has room for all of
+     it at once and is unchanged.
+
+     Who leads: the first visit that isn't finished with and hasn't run out its
+     time, so a patient in the room stays until the slot ends or the note is
+     signed. "Finished with" is a signed note for a clinician; for the front
+     desk, who write no notes, it is the patient having arrived. */
+  const TODAY_ROWS = 6; // a longer day starts at the next visit, with "Show all"
+  const todayState = { all: false, checkedInAt: 0, html: "" };
+
+  function todayHtml(user, scope) {
+    const now = Date.now(), desk = !S.canDocument(user);
+    const visits = visitsToday(scope);
+    const startOf = (a) => new Date(a.start).getTime();
+    const endOf = (a) => startOf(a) + (a.minutes || S.settings().slotMinutes) * 60000;
+    const signed = (v) => !!v.note && v.note.status === "signed";
+    const owesNote = (v) => !desk && v.appt.status !== "no-show" && !signed(v);
+    const waiting = (v) => (desk ? v.appt.status === "booked" : owesNote(v) && v.appt.status !== "completed");
+    const nameOf = (pid) => esc(S.patientName(S.getPatient(pid)) || "");
+    const therapist = (a) => (scope === user.id ? "" : ` · ${esc((S.getUser(a.therapistId) || {}).name || "—")}`);
+    const lead = visits.find((v) => waiting(v) && endOf(v.appt) > now);
+    // with nobody left to see, what is left is the writing
+    const unwritten = lead ? null : visits.find(owesNote);
+
+    const inTime = (min) => (min < 60 ? `${min} min` : `${Math.floor(min / 60)} h${min % 60 ? ` ${min % 60} min` : ""}`);
+    const card = (when, title, sub, rest = "") => `<div class="card nx${lead ? " nx-lead" : ""}">
+      <div class="nx-when">${when}</div><h2 class="nx-name">${title}</h2><div class="nx-sub">${sub}</div>${rest}</div>`;
+
+    /* Before the door opens: what can hurt them, what is waiting on this
+       patient, and what was planned last time. */
+    const know = (v) => {
+      const p = S.getPatient(v.appt.patientId), rows = [];
+      const precautions = S.patientPrecautions(p);
+      // said either way: nothing on file is not the same as nothing to worry about
+      rows.push(precautions ? `<li class="nx-care"><b>Precautions</b> ${esc(precautions)}</li>` : `<li>No precautions recorded</li>`);
+      // the front desk can act on an authorisation, not on a goal
+      const due = needsAttention(p).filter((it) => it.level === "warn" && it.status !== "draft" && (!desk || followKind(it.text) === "auth"));
+      const unsigned = desk ? null : S.docsFor(p.id).find((d) => d.status === "draft" && dayOf(d.createdAt) !== todayIso());
+      if (unsigned) rows.push(`<li class="nx-due">${esc(unsigned.title)} from ${fmtShortDate(unsigned.createdAt)} not signed yet</li>`);
+      due.slice(0, 2).forEach((it) => rows.push(`<li class="nx-due">${esc(it.text)}</li>`));
+      const last = desk ? null : S.lastVisitSource(p.id, v.note ? v.note.id : null);
+      const plan = last ? (last.data.plan || "").trim() : "", did = last ? (last.data.summary || "").trim() : "";
+      if (plan || did) rows.push(`<li><b>${plan ? "Plan" : "Last visit"}, ${fmtShortDate(last.createdAt)}</b> ${esc(plan || did)}</li>`);
+      return `<ul class="nx-know">${rows.join("")}</ul>`;
+    };
+    const actions = (v) => {
+      const pid = v.appt.patientId;
+      const chart = `<a class="btn" href="#/patient/${pid}">Chart</a>`;
+      if (desk) return `<div class="nx-acts"><button class="btn primary" type="button" data-tcheckin="${esc(v.appt.id)}">Check in</button><button class="btn" type="button" data-tappt="${esc(v.appt.id)}">Details</button></div>`;
+      if (v.note) return `<div class="nx-acts"><a class="btn primary" href="#/doc/${v.note.id}">${endOf(v.appt) > now ? "Continue note" : "Finish &amp; sign"}</a>${chart}</div>`;
+      // a colleague's visit is looked up from here, not written up by one tap
+      if (v.appt.therapistId !== user.id) return `<div class="nx-acts"><a class="btn primary" href="#/patient/${pid}">Open chart</a></div>`;
+      const type = S.docsFor(pid).some((d) => d.type === "eval" || d.type === "daily") ? "daily" : "eval";
+      return `<div class="nx-acts"><button class="btn primary" type="button" data-tstart="${type}" data-pid="${pid}">Start ${type === "eval" ? "evaluation" : "daily note"}</button>${chart}</div>`;
+    };
+    const subOf = ({ appt }) => {
+      const p = S.getPatient(appt.patientId) || {};
+      return [fmtTime(appt.start), `${Math.round((endOf(appt) - startOf(appt)) / 60000)} min`, p.dob ? `${age(p.dob)} y` : "", esc(appt.note || "")].filter(Boolean).join(" · ") + therapist(appt);
+    };
+
+    let top;
+    if (lead) {
+      const a = lead.appt, min = Math.ceil((startOf(a) - now) / 60000);
+      const when = min > 0 ? `<b>Next patient</b> in ${inTime(min)}`
+        : desk ? `<b>Expected</b> at ${fmtTime(a.start)}, not here yet` : `<b>Now</b> until ${fmtTime(new Date(endOf(a)).toISOString())}`;
+      top = card(`${when}${a.status === "arrived" ? ` <span class="chip info">Checked in</span>` : ""}`,
+        nameOf(a.patientId), subOf(lead), know(lead) + actions(lead));
+    } else {
+      const after = S.appointments().filter((a) => (scope === "clinic" || a.therapistId === scope) && a.status !== "cancelled" && startOf(a) > now && dayOf(a.start) !== todayIso())
+        .sort((a, b) => (a.start < b.start ? -1 : 1))[0];
+      const tomorrow = localIso(new Date(now + 86400000));
+      const upNext = after ? `Next visit: ${dayOf(after.start) === tomorrow ? "tomorrow" : fmtShortDate(after.start)} at ${fmtTime(after.start)}, ${nameOf(after.patientId)}${therapist(after)}` : "Nothing booked after today.";
+      top = unwritten
+        ? card("<b>No more visits today.</b> Still to write up:", nameOf(unwritten.appt.patientId), subOf(unwritten), actions(unwritten))
+        : card(`<b>Today</b>`, visits.length ? "Done for today" : "No visits today", upNext, `<div class="nx-acts"><a class="btn" href="#/calendar">Open calendar</a></div>`);
+    }
+
+    const row = (v) => {
+      const a = v.appt, over = endOf(a) <= now;
+      const [tone, text] = a.status === "no-show" ? ["bad", "No-show"]
+        : !desk && signed(v) ? ["good", "Signed"]
+        : !desk && v.note ? ["info", "Draft"]
+        : !desk && (over || a.status === "completed") ? ["warn", "No note yet"]
+        : a.status !== "booked" ? [APPT_STATUS_META[a.status].chip, APPT_STATUS_META[a.status].label]
+        : desk && startOf(a) < now ? ["warn", "Not here yet"] : ["", ""];
+      const inner = `<span class="td-time num">${fmtTime(a.start)}</span>
+        <span class="td-main"><b>${nameOf(a.patientId)}</b>${a.note || therapist(a) ? `<small>${esc(a.note || "Visit")}${therapist(a)}</small>` : ""}</span>
+        ${text ? `<span class="chip ${tone}">${text}</span>` : v === lead ? `<span class="chip muted">Next</span>` : ""}<span class="step-chev" aria-hidden="true">›</span>`;
+      const cls = `td-row${v === lead ? " here" : ""}${over || (!desk && signed(v)) ? " past" : ""}`;
+      return `<li>${desk ? `<button class="${cls}" type="button" data-tappt="${esc(a.id)}">${inner}</button>`
+        : v.note ? `<a class="${cls}" href="#/doc/${v.note.id}">${inner}</a>`
+        : `<a class="${cls}" href="#/patient/${a.patientId}" data-tdocs="${a.patientId}">${inner}</a>`}</li>`;
+    };
+    const from = Math.max(0, Math.min(lead ? visits.indexOf(lead) : visits.length, visits.length - TODAY_ROWS));
+    const shown = todayState.all ? visits : visits.slice(from, from + TODAY_ROWS);
+    // one visit that the card already shows is not a list
+    const day = visits.length > 1 || (visits.length && !lead && !unwritten) ? `<div class="card td">
+      <div class="td-head"><h2>${lead || unwritten ? "Today's visits" : "Today"}</h2><span class="q-count">${visits.length}</span></div>
+      <ol class="td-rows">${shown.map(row).join("")}</ol>
+      ${visits.length > TODAY_ROWS ? `<button class="q-more" type="button" data-tall>${todayState.all ? "Show fewer" : `Show all ${visits.length}`}</button>` : ""}</div>` : "";
+    return top + day;
+  }
+
+  /* "in 25 min" has to stay true while the phone lies on the desk. Only this
+     part is redrawn, and only when it reads differently, so nothing else on
+     the page moves: not the search box, not an open filter. */
+  function refreshToday() {
+    const el = document.getElementById("today"), user = S.currentUser();
+    if (!el || !user || document.hidden) return;
+    const html = todayHtml(user, dashState.scope);
+    if (html === todayState.html) return;
+    const at = [...el.querySelectorAll("a, button")].indexOf(document.activeElement);
+    el.innerHTML = todayState.html = html;
+    if (at >= 0) (el.querySelectorAll("a, button")[at] || el).focus();
+  }
+  setInterval(refreshToday, 20000);
+  document.addEventListener("visibilitychange", refreshToday);
+
+  function bindToday(user, rerender) {
+    const el = document.getElementById("today");
+    if (el) el.addEventListener("click", (e) => {
+      const t = e.target.closest("[data-tstart], [data-tcheckin], [data-tappt], [data-tdocs], [data-tall]");
+      if (!t) return;
+      const { tstart, tcheckin, tappt, tdocs, pid } = t.dataset;
+      if (tstart) { t.disabled = true; startNote(pid, tstart, user); } // a second tap must not start a second note
+      else if (tdocs) { patientTab = "documents"; patientTabFor = tdocs; }
+      else if (tappt) apptModal(user, tappt);
+      else if (tcheckin) {
+        // the next patient is now under the thumb: a double tap must not check them in too
+        if (Date.now() - todayState.checkedInAt < 700) return;
+        const res = S.setAppointmentStatus(tcheckin, "arrived", user);
+        if (res.error) return alertBanner(res.error);
+        todayState.checkedInAt = Date.now();
+        showToast(`${S.patientName(S.getPatient(res.appt.patientId))} checked in.`, {
+          tone: "good", actionLabel: "Undo",
+          onAction: () => { S.setAppointmentStatus(tcheckin, "booked", user); render(); },
+        });
+        rerender();
+      } else { todayState.all = !todayState.all; rerender(); }
+    });
+  }
+
   function dashboardView(user) {
+    const phone = phoneWidth.matches;
     if (dashState.forUser !== user.id) {
       dashState.forUser = user.id;
       dashState.scope = user.role !== "frontdesk" ? user.id : "clinic";
       queueFilter.by = {}; queueFilter.expanded.clear(); queueFilter.open = null; queueFilter.groups.clear();
+      todayState.all = false;
     }
     // a staff member removed since the scope was picked falls back to the clinic
     if (dashState.scope !== "clinic" && !S.getUser(dashState.scope)) dashState.scope = "clinic";
@@ -3228,7 +3464,8 @@ ${walkthroughMarkup()}`;
       { id: "today", n: 2, title: "Today's visits", hint: "Each visit and whether its note exists.", items: visitItems, empty: `No visits booked today. <a href="#/calendar">Open the calendar</a>` },
       { id: "follow", n: 3, title: "Follow up", hint: `${w.requests.length ? "Schedule requests, p" : "P"}rogress reports, authorisations, doctor's orders, goals${w.unbilled.length ? ", visit time and billing" : " and visit time"}.`, items: [...requestItems, ...billingItems, ...w.followUps.map(followItem), ...licenceItems], empty: "No follow-ups waiting." },
       { id: "house", n: null, title: "Housekeeping", hint: "Smaller gaps — files, future bookings, goals not set", items: w.housekeeping.map(followItem), empty: "" },
-    ];
+    ].filter((s) => !(phone && s.id === "today")); // it leads the page there
+    if (phone) SECTIONS.forEach((s, i) => { if (s.n) s.n = i + 1; });
 
     // ---- per-section filters
     const prefs = queuePrefs(user);
@@ -3378,7 +3615,7 @@ ${walkthroughMarkup()}`;
   </div>
   <ul class="onboard-list">
     <li class="onboard-item done"><span class="onboard-chk">✓</span><div><b>Confirm clinic hours &amp; slot length</b><small>Defaults to ${S.settings().dayStartHour}:00–${S.settings().dayEndHour}:00 (${S.settings().slotMinutes} min slots)</small></div><a class="btn small" href="#/facility">Settings</a></li>
-    <li class="onboard-item ${pricesSet ? "done" : ""}"><span class="onboard-chk">${pricesSet ? "✓" : "2"}</span><div><b>Set your clinic's service prices</b><small>Used for visit billing subtotals in Visit time</small></div><a class="btn small" href="#/facility">Set prices</a></li>
+    <li class="onboard-item ${pricesSet ? "done" : ""}"><span class="onboard-chk">${pricesSet ? "✓" : "2"}</span><div><b>Try out visit billing</b><small>Enter hypothetical amounts to see example subtotals in Visit time</small></div><a class="btn small" href="#/facility">Set amounts</a></li>
     <li class="onboard-item ${hasStaff ? "done" : ""}"><span class="onboard-chk">${hasStaff ? "✓" : "3"}</span><div><b>Add your therapists &amp; front desk</b><small>${S.staff().filter((u) => u.active).length} active account${S.staff().filter((u) => u.active).length === 1 ? "" : "s"} so far</small></div><a class="btn small" href="#/facility">Staff</a></li>
     <li class="onboard-item ${hasPatients ? "done" : ""}"><span class="onboard-chk">${hasPatients ? "✓" : "4"}</span><div><b>Create your first patient chart</b><small>Intake a patient or scan an existing paper chart</small></div><a class="btn small primary" href="#/intake">+ New patient</a></li>
   </ul>
@@ -3402,34 +3639,38 @@ ${walkthroughMarkup()}`;
   </div>
 </div>` : "";
 
-    return `
-<div class="page-head">
-  <div><h1>Good day, ${firstName(user)}</h1>
-  <div class="sub">${fmtDate(new Date().toISOString())} · ${esc(S.currentClinicName())}</div></div>
-</div>
-${onboardHtml}${answeredSchedHtml}
-
-<div class="card dash-bar">
-  <div class="dash-search">
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-    <input id="dashSearch" type="search" autocomplete="off" placeholder="Search patients and therapists — name, phone, physician, email…" aria-label="Search patients and therapists" />
-    <div class="dash-results" id="dashResults" hidden></div>
-  </div>
-  <div class="dash-scope">
+    const scopeBar = `<div class="dash-scope">
     <span class="fglabel">Showing</span>
     <div class="fchips">
       ${user.role !== "frontdesk" ? scopeBtn(user.id, "My work") : ""}
       ${scopeBtn("clinic", "Whole clinic")}
       ${who && !isMe ? `<span class="fchip on scope-person">${esc(who.name)}<button class="scope-x" data-scope="${user.role !== "frontdesk" ? esc(user.id) : "clinic"}" type="button" aria-label="Stop showing ${esc(who.name)}'s work">✕</button></span>` : ""}
     </div>
+  </div>`;
+
+    return `
+<div class="page-head">
+  <div><h1>Good day, ${firstName(user)}</h1>
+  <div class="sub">${fmtDate(new Date().toISOString())} · ${esc(S.currentClinicName())}</div></div>
+</div>
+${phone ? `${user.role !== "frontdesk" ? scopeBar : ""}${onboardHtml}
+<section class="today" id="today" aria-label="Today" tabindex="-1">${todayState.html = todayHtml(user, scope)}</section>
+${answeredSchedHtml}` : `${onboardHtml}${answeredSchedHtml}`}
+
+<div class="card dash-bar">
+  <div class="dash-search">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+    <input id="dashSearch" type="search" autocomplete="off" placeholder="Search patients and therapists${phone ? "" : " — name, phone, physician, email…"}" aria-label="Search patients and therapists" />
+    <div class="dash-results" id="dashResults" hidden></div>
   </div>
+  ${phone && user.role !== "frontdesk" ? "" : scopeBar}
 </div>
 
 <div class="dash-summary">${who && !isMe ? `${esc(who.name)} — ` : ""}${summary}</div>
 
-<div class="stat-tiles">
+<div class="stat-tiles${phone ? " three" : ""}">
   ${tile(w.drafts.length, "Unsigned notes", "drafts", "notes")}
-  ${tile(w.visits.length, `Visits today${w.visitsNoNote.length ? ` · ${w.visitsNoNote.length} without a note` : ""}`, "today", "visits")}
+  ${phone ? "" : tile(w.visits.length, `Visits today${w.visitsNoNote.length ? ` · ${w.visitsNoNote.length} without a note` : ""}`, "today", "visits")}
   ${tile(w.progressDue.length, "Progress reports due", "follow", "progress", w.progressDue.length ? "progress" : "")}
   ${tile(w.followUps.length - w.progressDue.length + w.licences.length + w.requests.length + (w.unbilled.length ? 1 : 0), "Other follow-ups", "follow", "follow")}
 </div>
@@ -3725,12 +3966,13 @@ ${team}`;
       rerender();
       const el = document.getElementById(`q-${sec}`);
       if (!el) return;
-      // the redraw restores the remembered scroll next frame; make the section
-      // the remembered spot so that restore lands here too
       // land the section's header just under the fixed top bar, not behind it
       const top = Math.max(0, el.getBoundingClientRect().top + window.scrollY - topBarCover() - 16);
-      scrollMem[location.hash || "#/dashboard"] = top;
-      window.scrollTo({ top, behavior: "smooth" });
+      /* Next frame, after the redraw has put the old position back. Going there
+         now and having that restore agree looked the same, except when the page
+         was still moving as the tile was tapped: the scroll it had pending
+         overwrote the remembered spot, and the tap went nowhere. */
+      requestAnimationFrame(() => window.scrollTo(0, top));
       el.classList.add("q-flash");
       setTimeout(() => el.classList.remove("q-flash"), 1500);
     }));
@@ -3740,6 +3982,7 @@ ${team}`;
       patientTabFor = a.dataset.pid;
     }));
     bindQueueReorder(user, rerender);
+    bindToday(user, rerender);
 
     const input = document.getElementById("dashSearch");
     const box = document.getElementById("dashResults");
@@ -3803,8 +4046,8 @@ ${team}`;
       (f.type === "all" || d.type === f.type) &&
       (f.therapist === "all" || d.createdBy === f.therapist) &&
       (f.patient === "all" || d.patientId === f.patient) &&
-      (!f.from || d.createdAt.slice(0, 10) >= f.from) &&
-      (!f.to || d.createdAt.slice(0, 10) <= f.to));
+      (!f.from || dayOf(d.createdAt) >= f.from) &&
+      (!f.to || dayOf(d.createdAt) <= f.to));
 
     const typeChip = (val, label) => `<button class="fchip ft-type ft-${val} ${f.type === val ? "on" : ""}" data-dtype="${val}">${val === "all" ? "" : '<i class="fdot"></i>'}${label}</button>`;
     const filterBar = `
@@ -4362,6 +4605,7 @@ ${team}`;
     };
     actions.innerHTML = defaultActions;
     wire();
+    modalCancel = onCancel;
   }
 
   /* ================= PATIENT CENTER ================= */
@@ -4475,7 +4719,7 @@ ${tabStrip}
     if (!hasEval && docs.some((d) => d.type === "daily")) items.push({ level: "warn", text: "Daily notes on file but no initial evaluation", tab: "documents", action: "Open documents" });
 
     const visitToday = S.apptsOn(today).some((a) => a.patientId === p.id && a.status !== "cancelled" && a.status !== "no-show");
-    const noteToday = docs.some((d) => d.type === "daily" && d.createdAt.slice(0, 10) === today);
+    const noteToday = docs.some((d) => d.type === "daily" && dayOf(d.createdAt) === today);
     if (visitToday && !noteToday) items.push({ level: "info", text: "Visit booked today — no note started yet", tab: "documents", action: "Start a note" });
 
     /* A doctor's order nobody has acted on. First in the list after the
@@ -5082,8 +5326,8 @@ ${tabStrip}
     if (docFilter.status === "deleted") {
       let gone = S.deletedDocsFor(p.id); // already most-recently-deleted first
       if (docFilter.type !== "all") gone = gone.filter((d) => d.type === docFilter.type);
-      if (docFilter.from) gone = gone.filter((d) => d.createdAt.slice(0, 10) >= docFilter.from);
-      if (docFilter.to) gone = gone.filter((d) => d.createdAt.slice(0, 10) <= docFilter.to);
+      if (docFilter.from) gone = gone.filter((d) => dayOf(d.createdAt) >= docFilter.from);
+      if (docFilter.to) gone = gone.filter((d) => dayOf(d.createdAt) <= docFilter.to);
       if (q) gone = gone.filter((d) => (d.title || "").toLowerCase().includes(q.toLowerCase()));
       return gone;
     }
@@ -5096,8 +5340,8 @@ ${tabStrip}
     }
     if (docFilter.type !== "all") docs = docs.filter((d) => d.type === docFilter.type);
     if (docFilter.status !== "all") docs = docs.filter((d) => d.status === docFilter.status);
-    if (docFilter.from) docs = docs.filter((d) => d.createdAt.slice(0, 10) >= docFilter.from);
-    if (docFilter.to) docs = docs.filter((d) => d.createdAt.slice(0, 10) <= docFilter.to);
+    if (docFilter.from) docs = docs.filter((d) => dayOf(d.createdAt) >= docFilter.from);
+    if (docFilter.to) docs = docs.filter((d) => dayOf(d.createdAt) <= docFilter.to);
     docs._snippets = snippets;
     return docs;
   }
@@ -5111,7 +5355,7 @@ ${tabStrip}
           const spent = S.docConsumption(d);
           return `<tr>
             <td><span class="doc-tag ${docMeta(d.type).cls}">${docMeta(d.type).short}</span><b>${esc(d.title)}</b>
-              ${spent.billed ? `<div class="hint">${esc(spendParts(spent, false).join(" · "))} — still on this month's usage</div>` : `<div class="hint">Nothing was spent on this one.</div>`}</td>
+              ${spent.billed ? `<div class="hint">Used ${esc(spendParts(spent, false).join(" · "))}</div>` : ""}</td>
             <td>${fmtDT(d.deletedAt)}<div class="hint">by ${esc((S.getUser(d.deletedBy) || {}).name || "—")}</div></td>
             <td class="num">${fmtDate(d.createdAt)}</td>
             <td><button class="btn small" data-restore-doc="${d.id}">Put back</button></td>
@@ -5667,6 +5911,14 @@ ${rows.length ? `<table>
     if (patientTab === "schedule") bindSchedule(p, user);
   }
 
+  function startNote(patientId, type, user) {
+    const res = S.createDoc(patientId, type, user);
+    if (res.error) return alertBanner(res.error);
+    // watch this fresh draft so it self-discards if backed out untouched
+    pristineDraft = { id: res.doc.id, snapshot: JSON.stringify(res.doc.data) };
+    location.hash = `#/doc/${res.doc.id}`;
+  }
+
   function bindNewDoc(p, user) {
     const picker = document.getElementById("newdocPicker");
     if (!picker) return;
@@ -5674,13 +5926,7 @@ ${rows.length ? `<table>
     const closePicker = () => { picker.hidden = true; picker.innerHTML = ""; openType = null; document.querySelectorAll("[data-newdoc-type]").forEach((b) => b.classList.remove("active")); };
     const wirePicker = () => {
       const start = picker.querySelector("[data-startdoc]");
-      if (start) start.addEventListener("click", () => {
-        const res = S.createDoc(p.id, start.dataset.startdoc, user);
-        if (res.error) return alertBanner(res.error);
-        // watch this fresh draft so it self-discards if backed out untouched
-        pristineDraft = { id: res.doc.id, snapshot: JSON.stringify(res.doc.data) };
-        location.hash = `#/doc/${res.doc.id}`;
-      });
+      if (start) start.addEventListener("click", () => startNote(p.id, start.dataset.startdoc, user));
       const close = picker.querySelector("[data-closepicker]");
       if (close) close.addEventListener("click", closePicker);
       bindRowLinks();
@@ -6393,7 +6639,7 @@ ${rows.length ? `<table>
 
   function openImportReviewModal(p, user, f, b64, result, onDone) {
     const existing = S.docsFor(p.id);
-    const isDupe = (v) => !!v.date && existing.some((d) => d.type === v.type && d.createdAt.slice(0, 10) === v.date);
+    const isDupe = (v) => !!v.date && existing.some((d) => d.type === v.type && dayOf(d.createdAt) === v.date);
     const visits = result.visits.map((v) => {
       const dupe = isDupe(v);
       return { ...v, _inc: !dupe, _dupe: dupe,
@@ -6820,6 +7066,10 @@ ${docs.map((d, i) => `<div class="${i > 0 ? "doc-break" : ""}">${docPrintHtml(d)
     const locked = doc.status === "signed";
     const canDoc = S.canDocument(user);
     const editable = !locked && canDoc;
+    /* Not with dictation on: a step hides the others, and the recorder and its
+       "still recording" bar live in the first one. A microphone that is open
+       somewhere off the page is the one thing this screen must never have. */
+    const canStep = editable && !dictationOn();
 
     /* Each label says who fills it. An empty box that dictation is about to
        fill and an empty box waiting for the therapist look identical, and
@@ -7018,7 +7268,7 @@ ${docs.map((d, i) => `<div class="${i > 0 ? "doc-break" : ""}">${docPrintHtml(d)
 
     const carrySrc = doc.type === "daily" && editable && S.lastVisitSource ? S.lastVisitSource(doc.patientId, doc.id) : null;
     const carryNote = doc.data && doc.data.carriedFrom
-      ? `<div class="banner info carry-banner">Carried forward from <b>${esc(doc.data.carriedFrom.title)}</b> (${fmtDate(doc.data.carriedFrom.date)}) — review and update for today's visit before signing.</div>`
+      ? `<div class="banner info carry-banner" data-step="findings">Carried forward from <b>${esc(doc.data.carriedFrom.title)}</b> (${fmtDate(doc.data.carriedFrom.date)}) — review and update for today's visit before signing.</div>`
       : "";
 
     view.innerHTML = `
@@ -7029,12 +7279,11 @@ ${docs.map((d, i) => `<div class="${i > 0 ? "doc-break" : ""}">${docPrintHtml(d)
     <div class="sub">created ${fmtDT(doc.createdAt)} by ${esc((S.getUser(doc.createdBy) || {}).name || "—")}</div>
   </div>
   <div class="page-actions">
-    ${carrySrc ? `<button class="btn" id="carryForwardBtn" type="button" title="Bring forward selected items from the patient's previous visit">Copy from last visit</button>` : ""}
-    <button class="btn" id="printDocBtn">Print / PDF</button>
+    ${carrySrc ? `<button class="btn" id="carryForwardBtn" data-step="findings" type="button" title="Bring forward selected items from the patient's previous visit">Copy from last visit</button>` : ""}
+    <button class="btn" id="printDocBtn" data-step="finish">Print / PDF</button>
     ${locked
       ? (canDoc ? `<button class="btn" id="amendBtn">Add amendment</button>` : "")
-      : (canDoc ? `<button class="btn danger" id="deleteDocBtn">Delete draft</button>
-                   <button class="btn primary" id="signBtn">✒ Sign &amp; lock</button>` : "")}
+      : (canDoc ? `<button class="btn primary" id="signBtn">✒ Sign &amp; lock</button>` : "")}
   </div>
 </div>
 
@@ -7043,6 +7292,7 @@ ${!canDoc && !locked ? `<div class="banner warn">Read-only: your account cannot 
 ${carryNote}
 
 <nav class="doc-jumpbar" aria-label="Jump to section">
+  ${canStep ? `<button class="doc-jump doc-steps-on" type="button" id="stepsOnBtn">Step by step</button>` : ""}
   <button class="doc-jump" type="button" data-djump="#docMapCard">Body map</button>
   ${doc.type === "eval" ? `<button class="doc-jump" type="button" data-djump='details[data-group="eval:reason,precautions,pmh"]'>Intake</button>` : ""}
   ${doc.type === "eval" ? `<button class="doc-jump" type="button" data-djump='details[data-group="eval:subjective"]'>Subjective</button>` : ""}
@@ -7059,8 +7309,10 @@ ${carryNote}
   <button class="doc-jump doc-jump-asst" type="button" id="assistantLaunchM">${ICON.spark} Ask AI</button>
 </nav>
 
+${canStep ? `<div class="card steps-review" id="stepsReview" data-step="finish"></div>` : ""}
+
 <div class="doc-layout">
-  <div class="card map-card" id="docMapCard">
+  <div class="card map-card" id="docMapCard" data-step="findings">
     <div class="map-card-head">
       <h2>${dictationOn() ? "Dictation &amp; body map" : "Findings &amp; body map"}</h2>
       <div class="sev-legend">
@@ -7242,7 +7494,14 @@ ${carryNote}
     ${doc.signatures.length || doc.amendments.length ? `<div class="card doc-sig-card"><h2>Signatures &amp; amendments</h2>${sigBlock}</div>` : ""}
   </div>
 </div>
-<div class="card" id="insightsCard"></div>
+<div class="card" id="insightsCard" data-step="finish"></div>
+${!locked && canDoc ? `<!-- at the very end, not beside Sign & lock: a thumb reaching for one must not find the other -->
+<div class="doc-end" data-step="finish"><button class="btn danger" id="deleteDocBtn" type="button">Delete draft</button></div>` : ""}
+${canStep ? `<nav class="step-bar" id="stepBar" aria-label="Note steps">
+  <button class="step-prev" id="stepPrev" type="button" aria-label="Previous step">${ICON.back}</button>
+  <button class="step-now" id="stepNow" type="button" aria-haspopup="dialog"></button>
+  <button class="step-next" id="stepNext" type="button"></button>
+</nav>` : ""}
 </div>`;
 
     // ------- shared dictation/map state -------
@@ -7254,8 +7513,11 @@ ${carryNote}
     renderCleanupSummary(doc);
     fieldGuideSig = null;        // the host element is new; nothing to reuse
     renderFieldGuide(doc);
-    view.querySelectorAll("details.doc-group").forEach((g) =>
-      g.addEventListener("toggle", () => setGroupCollapsed(g.dataset.group, !g.open)));
+    view.querySelectorAll("details.doc-group").forEach((g) => {
+      // step by step, every section is open: that is not the therapist's choice to remember
+      g.addEventListener("toggle", () => { if (!stepsOn()) setGroupCollapsed(g.dataset.group, !g.open); });
+      g.querySelector("summary").addEventListener("click", (e) => { if (stepsOn()) e.preventDefault(); });
+    });
     view.querySelectorAll("[data-djump]").forEach((btn) =>
       btn.addEventListener("click", () => {
         const target = view.querySelector(btn.dataset.djump);
@@ -7284,7 +7546,15 @@ ${carryNote}
       const openExpanded = () => openFocusEditor(t, {
         title: t.getAttribute("aria-label") || t.dataset.field,
         readOnly: !editable,
+        ...(stepsOn() ? { actionLabel: "Next ›", onAction: (_, ed) => { ed.close(); nextFrom(t); } } : {}),
       });
+      // on to the next box of this step, keyboard still up; after the last one, the next step
+      const nextFrom = (from) => {
+        const boxes = [...from.closest("[data-step]").querySelectorAll("textarea[data-field]")];
+        const after = boxes[boxes.indexOf(from) + 1];
+        if (after) after.dispatchEvent(new CustomEvent("open-editor")); else goToStep(noteSteps.at + 1);
+      };
+      t.addEventListener("open-editor", openExpanded);
       const expBtn = view.querySelector(`[data-fieldexpand="${t.dataset.field}"]`);
       if (expBtn) expBtn.addEventListener("click", openExpanded);
       if (editable) {
@@ -7321,6 +7591,8 @@ ${carryNote}
     if (amendBtn) amendBtn.addEventListener("click", () => amendModal(doc, user));
     const delBtn = document.getElementById("deleteDocBtn");
     if (delBtn) delBtn.addEventListener("click", () => deleteDraftModal(doc, user));
+
+    if (canStep) startSteps(doc, view, signBtn); else noteSteps = null;
 
     // ------- speech -------
     if (editable) {
@@ -7693,7 +7965,7 @@ ${carryNote}
     <label>Finished<input type="time" id="timeEnd" value="${esc(t.end || "")}" ${dis}/></label>
     ${editable ? `<button class="btn small" type="button" id="timeNow">Finished now</button>` : ""}
   </div>
-  <p class="hint" id="timeHint">Start and finish are optional — fill both and the total works itself out. No codes or prices here: the clinic manager does billing from this time.</p>
+  <p class="hint" id="timeHint">Start and finish are optional — fill both and the total works itself out. No billing here: the clinic manager does that from this time.</p>
 </div>`;
   }
 
@@ -10075,7 +10347,7 @@ ${carryNote}
           const chunks = await rec.stop();
           hideDictMeter();
           captured = chunks;
-          meta.textContent = "Recording captured — process it when you're ready. Silence was skipped, so only speech is charged.";
+          meta.textContent = "Recording captured — process it when you're ready. Silence was skipped.";
           showIdle();
           stageIdle();
           /* Stopping used to end in a one-line status in the toolbar, which a
@@ -10949,7 +11221,7 @@ ${carryNote}
         <ul style="font-size:13px; line-height:1.6; padding-left: 18px; margin: 10px 0">
           <li><b>The note does not fill itself in while you speak.</b> Nothing is written until you stop and approve it — so a detail the patient corrects later never reaches the chart.</li>
           <li><b>You can still type.</b> Leave the recording screen at any time and write in any section; the microphone stays open and visible.</li>
-          <li><b>Only speech is charged.</b> Silence is skipped and never sent.</li>
+          <li><b>Only speech is sent.</b> Silence is skipped.</li>
         </ul>
         <div class="modal-actions">
           <button class="btn" id="recCancel" type="button">Not now</button>
@@ -11595,6 +11867,147 @@ ${carryNote}
     });
   }
 
+  /* ================= STEP BY STEP (a draft note on a phone) =================
+     A daily note is six screens tall on a phone. Here it is one section at a
+     time, with Next under the thumb where the tab bar was.
+
+     Nothing is moved or drawn twice. The whole note is on the page exactly as
+     on a desktop — same ids, same autosave, same listeners — and each part says
+     which step it belongs to (data-step); the parts of the other steps are
+     hidden. So a finding typed in the first step still fills the sections of
+     the later ones, and "show the whole note" only has to stop hiding.
+
+     First step: findings. Last: finish — how long the visit took, what is still
+     empty, insights, sign. One step per section in between. */
+  const LS_WHOLE_NOTE = "therachart-note-whole", LS_NOTE_STEP = "therachart-note-step";
+  const wholeNote = () => { try { return localStorage.getItem(LS_WHOLE_NOTE) === "1"; } catch { return false; } };
+  let noteSteps = null; // { doc, page, list: [{ id, label, items }], at, movedAt }
+  const stepsOn = () => !!(noteSteps && noteSteps.page.isConnected && phoneWidth.matches && !wholeNote());
+
+  // which step each draft was left on: a phone closes the app between patients
+  const leftAt = () => { try { return JSON.parse(localStorage.getItem(LS_NOTE_STEP) || "[]"); } catch { return []; } };
+  const rememberStep = (docId, id) => {
+    try { localStorage.setItem(LS_NOTE_STEP, JSON.stringify([[docId, id], ...leftAt().filter(([d]) => d !== docId)].slice(0, 30))); } catch { }
+  };
+
+  function startSteps(doc, view, signBtn) {
+    const list = [{ id: "findings", label: "Findings" }];
+    view.querySelectorAll("details.doc-group").forEach((g) => {
+      const items = (g.dataset.items || "").split(",").filter(Boolean);
+      const last = items.includes("@time"); // asked at the end, with signing
+      g.dataset.step = last ? "finish" : g.dataset.group;
+      if (!last) list.push({ id: g.dataset.group, label: g.querySelector(".doc-group-title").firstChild.textContent.trim(), items });
+    });
+    list.push({ id: "finish", label: "Finish & sign" });
+    // a redraw of the open note (data arriving) keeps the step; so does coming back to it later
+    const was = noteSteps && noteSteps.doc.id === doc.id ? noteSteps.list[noteSteps.at].id : (leftAt().find(([d]) => d === doc.id) || [])[1];
+    noteSteps = { doc, page: view.querySelector(".doc-page"), list, at: Math.max(0, list.findIndex((s) => s.id === was)), movedAt: 0 };
+
+    const on = (id, fn) => document.getElementById(id).addEventListener("click", fn);
+    on("stepPrev", () => goToStep(noteSteps.at - 1));
+    on("stepNow", openStepList);
+    on("stepNext", () => {
+      if (noteSteps.at < noteSteps.list.length - 1) return goToStep(noteSteps.at + 1);
+      // Next turned into Sign under the thumb: a quick double tap isn't a decision to sign
+      if (Date.now() - noteSteps.movedAt > 500) signBtn.click();
+    });
+    on("stepsOnBtn", () => setWholeNote(false));
+    document.getElementById("stepsReview").addEventListener("click", (e) => {
+      const b = e.target.closest("[data-gostep]");
+      if (b) goToStep(Number(b.dataset.gostep));
+    });
+    applySteps();
+  }
+
+  // draw the note the way this width and this device's preference ask for
+  function applySteps() {
+    if (!noteSteps || !noteSteps.page.isConnected) return;
+    const on = stepsOn();
+    noteSteps.page.classList.toggle("stepped", on);
+    noteSteps.page.querySelectorAll("details.doc-group").forEach((g) => { g.open = on || !groupCollapsed(g.dataset.group); });
+    showStep();
+  }
+  phoneWidth.addEventListener("change", () => { applySteps(); if (document.getElementById("workQueue")) render(); });
+  function setWholeNote(on) {
+    try { if (on) localStorage.setItem(LS_WHOLE_NOTE, "1"); else localStorage.removeItem(LS_WHOLE_NOTE); } catch { }
+    applySteps();
+    window.scrollTo(0, 0);
+  }
+
+  function showStep() {
+    const { page, list, at } = noteSteps;
+    page.querySelectorAll("[data-step]").forEach((el) => el.classList.toggle("on-step", el.dataset.step === list[at].id));
+    // a box can't measure its text while it is hidden
+    page.querySelectorAll("textarea[data-field]").forEach((t) => { if (t.offsetParent) autoSizeNoteTa(t); });
+    drawStepMarks();
+  }
+
+  function goToStep(to) {
+    const { page, list, at, doc } = noteSteps;
+    const next = Math.max(0, Math.min(list.length - 1, to));
+    if (next === at) return;
+    noteSteps.at = next;
+    noteSteps.movedAt = Date.now();
+    rememberStep(doc.id, list[next].id);
+    showStep();
+    page.classList.remove("step-fwd", "step-back");
+    void page.offsetWidth; // restart the slide
+    page.classList.add(next > at ? "step-fwd" : "step-back");
+    window.scrollTo(0, 0);
+    // announced, and Tab starts from here
+    const head = page.querySelector(".on-step h2, .on-step .doc-group-title");
+    if (head) { head.tabIndex = -1; head.focus({ preventScroll: true }); }
+  }
+
+  /* What a step has in it: "" when there is nothing to say (the last one). */
+  function stepState(s) {
+    const doc = noteSteps.doc;
+    if (s.id === "findings") {
+      const n = (doc.data.transcript || []).length;
+      return n ? { tone: "good", text: `${n} finding${n === 1 ? "" : "s"}` } : { tone: "muted", text: "None yet" };
+    }
+    if (!s.items) return { tone: "", text: "" };
+    const done = s.items.filter((it) => docItemDone(doc, it)).length;
+    return { tone: groupTone(done, s.items.length), text: !done ? "Empty" : done < s.items.length ? `${done} of ${s.items.length}` : "Done" };
+  }
+  const stepRows = (list) => list.map((s) => {
+    const i = noteSteps.list.indexOf(s), st = stepState(s);
+    return `<li><button class="step-row${i === noteSteps.at ? " here" : ""}" type="button" data-gostep="${i}"${i === noteSteps.at ? ` aria-current="step"` : ""}>
+      <span class="step-num tone-${st.tone}">${st.tone === "good" ? "✓" : i + 1}</span><span class="step-name">${esc(s.label)}</span>
+      ${st.text ? `<span class="chip ${st.tone}">${st.text}</span>` : ""}<span class="step-chev" aria-hidden="true">›</span></button></li>`;
+  }).join("");
+
+  // the bar and the finish list, kept true as the note is written
+  function drawStepMarks() {
+    if (!stepsOn()) return;
+    const { list, at } = noteSteps, last = at === list.length - 1;
+    document.getElementById("stepPrev").disabled = at === 0;
+    const now = document.getElementById("stepNow");
+    now.setAttribute("aria-label", `${list[at].label}, step ${at + 1} of ${list.length}. Show all steps`);
+    now.innerHTML = `<span class="step-label">${esc(list[at].label)}</span>
+      <span class="step-dots" aria-hidden="true">${list.map((s, i) => `<i class="tone-${stepState(s).tone}${i === at ? " here" : ""}"></i>`).join("")}</span>
+      <span class="step-count">Step ${at + 1} of ${list.length}</span>`;
+    const next = document.getElementById("stepNext");
+    next.textContent = last ? "Sign" : "Next";
+    next.classList.toggle("signing", last);
+    next.setAttribute("aria-label", last ? "Sign and lock this note" : `Next: ${list[at + 1].label}`);
+
+    const written = list.slice(0, -1);
+    const empty = written.filter((s) => s.items && stepState(s).tone === "muted").length; // a note can stand without findings
+    document.getElementById("stepsReview").innerHTML = `<h2>Before you sign</h2>
+      <p class="steps-sum">${empty ? `${empty} ${empty === 1 ? "section is" : "sections are"} still empty. Tap one to go back to it.` : "Every section has something in it. Tap one to read it again."}</p>
+      <ol class="step-rows">${stepRows(written)}</ol>`;
+  }
+
+  function openStepList() {
+    const m = showModal(`<h2>Go to a section</h2>
+      <ol class="step-rows">${stepRows(noteSteps.list)}</ol>
+      <div class="modal-actions"><button class="btn" id="stepsOff" type="button">Show the whole note on one page</button></div>`);
+    m.querySelectorAll("[data-gostep]").forEach((b) => b.addEventListener("click", () => { closeModal(); goToStep(Number(b.dataset.gostep)); }));
+    m.querySelector("#stepsOff").addEventListener("click", () => { closeModal(); setWholeNote(true); });
+    m.querySelector(".step-row.here").focus();
+  }
+
   /** Every part of `doc`, in note order, with who fills it and whether it has
       anything in it yet. The progress bar counts these and the outstanding
       list filters them, so the two can never disagree about what a note is
@@ -11654,6 +12067,7 @@ ${carryNote}
     if (!pin.dataset.bound) {
       pin.dataset.bound = "1";
       pin.addEventListener("click", () => {
+        if (stepsOn()) return goToStep(noteSteps.list.length - 1); // where what's left is listed
         const g = document.getElementById("fieldGuide");
         if (g) g.scrollIntoView({ behavior: "smooth", block: "center" });
       });
@@ -11670,6 +12084,7 @@ ${carryNote}
       renderNotePin(doc, d, parts.length, d >= parts.length ? "good" : d ? "warn" : "muted");
     }
     const sig = `${doc.id}|${parts.map((p) => (p.done ? "1" : "0")).join("")}`;
+    drawStepMarks();
     if (sig === fieldGuideSig && host.firstElementChild) return;
     fieldGuideSig = sig;
     const total = parts.length;
@@ -13065,16 +13480,7 @@ ${carryNote}
 <h2>Delete this draft?</h2>
 <p style="font-size:12.5px; color:var(--muted); margin-top:0">
   <b>${esc(doc.title)}</b> moves to <b>Deleted</b> on this patient's Documents tab. You can put it back from there at any time.</p>
-${spent.billed
-  ? `<div class="banner warn">
-      <b>What it has already spent stays on your bill.</b>
-      This draft used ${spendParts(spent, true).join(" and ")}.
-      ${spendParts(spent, true).length > 1
-        ? "Both were charged the moment they ran, so deleting the note doesn't refund them"
-        : "That was charged the moment it ran, so deleting the note doesn't refund it"} — this month's Plan usage keeps counting ${spendParts(spent, true).length > 1 ? "them" : "it"},
-      and it still counts as one documented visit.
-    </div>`
-  : `<div class="banner good">Nothing has been spent on this draft — no dictation, no AI. Deleting it costs you nothing and it won't count as a visit.</div>`}
+${spent.billed ? `<div class="banner info">This draft used ${spendParts(spent, true).join(" and ")}. Deleting it doesn't undo that, and it still counts as one documented visit.</div>` : ""}
 <div class="modal-actions">
   <button class="btn" id="delDocCancel">Keep it</button>
   <button class="btn danger" id="delDocGo">Delete draft</button>
@@ -14164,97 +14570,6 @@ ${privacyInfoAccordion(geminiOn)}
     </div>`;
   }
 
-  /* This month against the plan.
-
-     Deliberately shows VISITS as the headline and dictation time as secondary,
-     because visits are what the clinic is billed for and dictation is only the
-     thing that drives our cost. Leading with minutes would train an owner to
-     lean on therapists to talk less, which buys a few pesos and costs
-     documentation quality.
-
-     Nothing here shows our own cost of goods — that lives behind /api/usage and
-     is not the clinic's business. */
-  function allowanceCard() {
-    const u = S.monthUsage();
-    const over = u.overBy > 0;
-    const minsOver = u.excessMinutes > 0;
-    const pct = Math.min(100, Math.round((u.visits / u.allowance) * 100));
-    // the minute bar tracks the plan's whole pool, which is there from the 1st
-    // — not a denominator that climbs as notes are written
-    const mPct = u.includedMinutes ? Math.min(100, Math.round((u.minutesUsed / u.includedMinutes) * 100)) : 0;
-    // Only project once there is enough of the month to project from; a pace
-    // read off two days is noise dressed up as a forecast.
-    const project = u.daysElapsed >= 5 && u.projectedVisits > u.allowance && !over;
-    const month = new Date().toLocaleDateString(undefined, { month: "long", year: "numeric" });
-    const tone = over ? "bad" : pct >= 85 ? "warn" : "good";
-    const mTone = minsOver ? "bad" : mPct >= 85 ? "warn" : "good";
-    const resets = new Date(u.resetsOn + "T00:00:00")
-      .toLocaleDateString(undefined, { day: "numeric", month: "long" });
-    /* Two meters, each in its own unit. An earlier version folded dictation
-       into the visit count as fractional "visit units" — same arithmetic, but
-       it made the reader reverse a conversion to check their own bill. */
-    return `
-<div class="card allowance">
-  <div class="allowance-head">
-    <div><h2>Plan usage — ${esc(month)}</h2>
-      <div class="sub">${esc(u.planName)} plan · ${u.allowance} visits${dictationOn() ? ` and ${minutesOf(u.fairUseMinutes)} of dictation` : ""}</div></div>
-    ${u.estimatedOverage ? `<div class="allowance-count bad"><b>${peso(u.estimatedOverage)}</b><span>overage so far</span></div>` : ""}
-  </div>
-
-  <div class="meter">
-    <div class="meter-head"><span>Visits</span><b class="${tone}">${u.visits} <span>of ${u.allowance}</span></b></div>
-    <div class="allowance-bar"><div class="allowance-fill ${tone}" style="width:${pct}%"></div></div>
-    <div class="meter-foot">${over
-      ? `${u.overBy} over · ${peso(u.overBy * u.overagePerVisit)} at ${peso(u.overagePerVisit)}/visit`
-      : `${u.remaining} left`}</div>
-  </div>
-
-  ${!dictationOn() ? "" : `<div class="meter">
-    <div class="meter-head"><span>Dictation</span><b class="${mTone}">${minutesOf(u.minutesUsed)} <span>of ${minutesOf(u.includedMinutes)}</span></b></div>
-    <div class="allowance-bar"><div class="allowance-fill ${mTone}" style="width:${mPct}%"></div></div>
-    <div class="meter-foot">${minsOver
-      ? `${minutesOf(u.excessMinutes)} over · ${peso(u.excessMinutes * u.overagePerMinute)} at ${peso(u.overagePerMinute)}/min`
-      : `${minutesOf(u.spareMinutes)} left · one pool for the whole month`}</div>
-  </div>`}
-
-  ${over ? `<div class="banner warn">${u.overBy} visit${u.overBy > 1 ? "s" : ""} past the ${u.allowance} included, at ${peso(u.overagePerVisit)} each. If this is a normal month, the next plan up costs less.</div>` : ""}
-  ${project ? `<div class="banner">At this pace you'll finish around <b>${u.projectedVisits} visits</b>. Nothing stops working — extra visits bill at ${peso(u.overagePerVisit)} each.</div>` : ""}
-  <div class="allowance-note">
-    ${dictationOn() ? `Resets ${esc(resets)}; neither meter rolls over.
-    Dictation is one pool for the whole month, and only speech is counted.
-    ${u.dictatedVisits ? `${u.dictatedVisits} of ${u.visits} visit${u.visits === 1 ? "" : "s"} used dictation this month.` : "No dictation recorded yet this month."}` : `Resets ${esc(resets)}; unused visits don't roll over.`}
-  </div>
-</div>`;
-  }
-
-  /* What the clinic is on, stated rather than adjustable. The plan is a
-     commercial agreement between the clinic and us, so a clinic admin reads it
-     here and changes it by talking to us; the editable version of these numbers
-     is in the operator's settings card. Sign-on date and reset date both sit
-     here because "when does my allowance come back" is the question this card
-     exists to answer, and an unstated reset is how a billing dispute starts. */
-  function planCard() {
-    const st = S.settings();
-    const u = S.monthUsage();
-    const c = (S.clinicMeta && S.clinicMeta()) || {};
-    const resets = new Date(u.resetsOn + "T00:00:00")
-      .toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
-    const k = (label) => `<td style="color:var(--muted); white-space:nowrap">${label}</td>`;
-    return `
-<div class="card">
-  <h2>Your plan</h2>
-  <table class="list"><tbody>
-    <tr>${k("Plan")}<td><b>${esc(u.planName)}</b></td></tr>
-    <tr>${k("Visits included")}<td>${u.allowance} a month</td></tr>
-    ${dictationOn() ? `<tr>${k("Dictation included")}<td>${minutesOf(u.fairUseMinutes)} a month</td></tr>` : ""}
-    <tr>${k("Beyond the plan")}<td>₱${st.overagePerVisit} a visit${dictationOn() ? ` · ₱${st.overagePerMinute} a dictation minute` : ""}</td></tr>
-    <tr>${k("Clinic since")}<td>${c.createdAt ? fmtDate(c.createdAt) : "—"}</td></tr>
-    <tr>${k("Allowance resets")}<td>${esc(resets)}</td></tr>
-  </tbody></table>
-  <div class="hint" style="margin-top:10px">Allowances run on the calendar month and reset on the 1st, whatever date you signed on. To move up or down a plan, contact TheraChart.</div>
-</div>`;
-  }
-
   /* ---------- Visit time (manager) ----------
 
      Therapists log how long each visit took; this is where the manager reads
@@ -14317,7 +14632,7 @@ ${privacyInfoAccordion(geminiOn)}
     const lines = r.sum.rows;
     // a code from an older catalogue stays visible as itself, never silently
     // shown as the first code on today's list
-    const codeOptions = (sel) => (CL.findService(sel) ? "" : `<option value="${esc(sel)}" selected>${esc(sel)} — not on the price list</option>`)
+    const codeOptions = (sel) => (CL.findService(sel) ? "" : `<option value="${esc(sel)}" selected>${esc(sel)} — not on the service list</option>`)
       + CL.serviceGroups().map((g) =>
       `<optgroup label="${esc(g.group)}">${g.codes.map((c) =>
         `<option value="${c.code}" ${c.code === sel ? "selected" : ""}>${c.code} — ${esc(c.desc)}</option>`).join("")}</optgroup>`).join("");
@@ -14325,16 +14640,16 @@ ${privacyInfoAccordion(geminiOn)}
       <div class="vb-line">
         <select class="vb-code" data-vbcode="${i}" aria-label="Service code, line ${i + 1}">${codeOptions(l.code)}</select>
         <label class="vb-units"><span>Units</span><input type="number" inputmode="numeric" min="0" max="99" value="${l.units}" data-vbunits="${i}" aria-label="Units, line ${i + 1}"/></label>
-        <span class="vb-amount">${l.price == null ? `<span class="charge-na" title="No price set for this code in Facility Admin">no price</span>` : `${peso(l.price)} → <b>${peso(l.amount)}</b>`}</span>
+        <span class="vb-amount">${l.price == null ? `<span class="charge-na" title="No example amount set for this code in Facility Admin">no amount</span>` : `${peso(l.price)} → <b>${peso(l.amount)}</b>`}</span>
         <button class="icon-btn vb-del" type="button" data-vbdel="${i}" aria-label="Remove line ${i + 1}">✕</button>
       </div>` : `
-      <div class="vb-line ro"><b>${esc(l.code)}</b> <span>${esc(l.desc)}</span><span>×${l.units}</span><span class="vb-amount">${l.amount == null ? "—" : `<b>${peso(l.amount)}</b>`}</span></div>`).join("");
+      <div class="vb-line ro"><b>${esc(l.code)}</b> <span>${esc(l.desc)}</span><span>×${l.units}</span><span class="vb-amount">${l.amount == null ? "—" : `<b>${hypoPeso(l.amount)}</b>`}</span></div>`).join("");
     return `<div class="vb-editor" id="vb-${esc(r.doc.id)}">
       <div class="vb-time">⏱ <b>${r.minutes ? fmtMinutes(r.minutes) : "No time logged"}</b>${r.start && r.end ? ` · ${esc(r.start)}–${esc(r.end)}` : ""} <span class="hint">as logged by ${esc(r.therapist)}</span></div>
       ${rows || `<div class="empty-state" style="padding:8px">No codes yet.${canBill ? " Add the services this visit is billed for." : ""}</div>`}
       <div class="vb-foot">
         ${canBill ? `<button class="btn small" type="button" data-vbadd>＋ Add code</button>` : ""}
-        <span class="vb-sub">Subtotal <b>${peso(r.sum.subtotal)}</b>${r.sum.unpriced ? ` <span class="hint">· ${r.sum.unpriced} with no price — <a href="#/facility">set prices</a></span>` : ""}</span>
+        <span class="vb-sub">Hypothetical subtotal <b>${peso(r.sum.subtotal)}</b>${r.sum.unpriced ? ` <span class="hint">· ${r.sum.unpriced} with no amount — <a href="#/facility">set example amounts</a></span>` : ""}</span>
         <button class="btn small primary" type="button" data-vbclose>Done</button>
       </div>
       ${r.billedBy ? `<div class="hint">Billed by ${esc(r.billedBy)} · ${fmtDT(r.billedAt)}</div>` : r.billed ? `<div class="hint">Codes entered on the note before time logging.</div>` : ""}
@@ -14363,9 +14678,10 @@ ${privacyInfoAccordion(geminiOn)}
     const tile = (n, label, cls) => `<div class="stat-tile ${cls || ""}"><div class="stat-num">${n}</div><div class="stat-label">${label}</div></div>`;
     return `
 <div class="page-head"><div><h1>Visit time</h1>
-  <div class="sub">How long each visit took, as logged by the therapist — and what it is billed.</div></div>
+  <div class="sub">How long each visit took, as logged by the therapist — and the services it is billed for.</div></div>
   <div class="page-actions"><button class="btn" type="button" id="vtCsv"${rows.length ? "" : " disabled"}>Download CSV</button></div>
 </div>
+${hypoNotice}
 <div class="card vt-bar">
   <div class="vt-period">
     <div class="fchips">${rangeBtn("day", "Day")}${rangeBtn("week", "Week")}${rangeBtn("month", "Month")}${rangeBtn("all", "All")}</div>
@@ -14388,10 +14704,10 @@ ${privacyInfoAccordion(geminiOn)}
   ${tile(all.length, "Visits")}
   ${tile(hours(total), `Hours logged${all.length - missing ? ` · avg ${Math.round(total / (all.length - missing))} min` : ""}`, "accent")}
   ${tile(missing, "No time logged", missing ? "danger" : "")}
-  ${tile(unbilled, `Signed, not billed${billedTotal ? ` · ${peso(billedTotal)} billed` : ""}`, unbilled ? "danger" : "")}
+  ${tile(unbilled, `Signed, not billed${billedTotal ? ` · ${peso(billedTotal)} billed (hypothetical)` : ""}`, unbilled ? "danger" : "")}
 </div>
 ${byT.size > 1 ? `<div class="card"><h2>By therapist</h2><div class="table-scroll"><table class="list vt-team">
-  <thead><tr><th>Therapist</th><th class="num">Visits</th><th class="num">Hours</th><th class="num">No time logged</th><th class="num">Billed</th></tr></thead>
+  <thead><tr><th>Therapist</th><th class="num">Visits</th><th class="num">Hours</th><th class="num">No time logged</th><th class="num">Billed (hypothetical)</th></tr></thead>
   <tbody>${[...byT.values()].sort((a, b) => b.minutes - a.minutes).map((t) => `<tr><td><b>${esc(t.name)}</b></td><td class="num">${t.visits}</td><td class="num">${hours(t.minutes)}</td><td class="num">${t.missing ? `<span class="chip warn">${t.missing}</span>` : "0"}</td><td class="num">${peso(t.amount)}</td></tr>`).join("")}</tbody>
 </table></div></div>` : ""}
 <div class="card">
@@ -14404,7 +14720,7 @@ ${byT.size > 1 ? `<div class="card"><h2>By therapist</h2><div class="table-scrol
       <span class="vt-main"><a href="#/doc/${esc(r.doc.id)}"><b>${esc(r.patient)}</b></a><small>${esc(r.type)} · ${esc(r.therapist)}${r.signed ? "" : ` · <span class="chip warn">draft</span>`}</small></span>
       <span class="vt-mins ${r.minutes ? "" : "none"}">${r.minutes ? `<b>${fmtMinutes(r.minutes)}</b>${r.start && r.end ? `<small>${esc(r.start)}–${esc(r.end)}</small>` : ""}` : "Not logged"}</span>
       <button class="vt-bill ${r.billed ? "done" : ""}" type="button" data-vtopen="${esc(r.doc.id)}" aria-expanded="${open}" aria-controls="vb-${esc(r.doc.id)}">
-        ${r.billed ? `<span class="vt-codes">${esc(r.codes)}</span>${r.sum.unpriced && !r.sum.subtotal ? `<b class="vt-noprice">no price set</b>` : `<b>${peso(r.sum.subtotal)}</b>`}` : `<b>${canBill ? "＋ Bill" : "Not billed"}</b>`}</button>
+        ${r.billed ? `<span class="vt-codes">${esc(r.codes)}</span>${r.sum.unpriced && !r.sum.subtotal ? `<b class="vt-noprice">no amount set</b>` : `<b>${hypoPeso(r.sum.subtotal)}</b>`}` : `<b>${canBill ? "＋ Bill" : "Not billed"}</b>`}</button>
     </div>
     ${open ? visitChargeEditor(r, canBill) : ""}
     </div>`;
@@ -14483,7 +14799,7 @@ ${byT.size > 1 ? `<div class="card"><h2>By therapist</h2><div class="table-scrol
     if (csv) csv.addEventListener("click", () => {
       const rows = visitTimeRows().filter((r) => st.show === "unbilled" ? r.toBill : st.show === "untimed" ? !r.minutes : true);
       const q = (v) => `"${String(v == null ? "" : v).replace(/"/g, '""')}"`;
-      const lines = [["Date", "Patient", "Note", "Therapist", "Minutes", "Started", "Finished", "Signed", "Codes", "Subtotal (PHP)"].map(q).join(",")]
+      const lines = [["Date", "Patient", "Note", "Therapist", "Minutes", "Started", "Finished", "Signed", "Codes", "Hypothetical subtotal (PHP, example only)"].map(q).join(",")]
         .concat(rows.map((r) => [r.day, r.patient, r.type, r.therapist, r.minutes || "", r.start, r.end, r.signed ? "yes" : "no", r.codes, r.billed ? r.sum.subtotal : ""].map(q).join(",")));
       const url = URL.createObjectURL(new Blob([lines.join("\r\n")], { type: "text/csv" }));
       const a = document.createElement("a");
@@ -14502,10 +14818,6 @@ ${byT.size > 1 ? `<div class="card"><h2>By therapist</h2><div class="table-scrol
     const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
     return `
 <div class="page-head"><div><h1>Facility Admin</h1><div class="sub">Approvals, settings and staff licenses</div></div></div>
-<div class="cards-2">
-  ${allowanceCard()}
-  ${planCard()}
-</div>
 ${pricesCard(user)}
 <div class="cards-2">
   <div class="card">
@@ -14531,21 +14843,13 @@ ${pricesCard(user)}
         <input type="checkbox" class="st-day" value="${i}" ${st.workDays.includes(i) ? "checked" : ""}/>${d}</label>`).join("")}
       </div>
     </div>
-    ${/* The plan is what the clinic bought, not a preference: an admin who
-          could raise their own allowance would be editing their invoice. The
-          controls exist only for the operator, who sells the plan; every other
-          admin reads the same numbers, stated, in the Your plan card. */
-      isOwner ? `
+    ${/* Service limits, not preferences: only the operator sees them. */
+      isOwner && dictationOn() ? `
     <div class="field-row" style="border-top:1px solid var(--border); padding-top:12px">
-      <div class="field"><label>Plan</label>
-        <select id="st-plan">
-          ${["Solo", "Practice", "Clinic", "Group"].map((p) => `<option value="${p}" ${st.planName === p ? "selected" : ""}>${p}</option>`).join("")}
-        </select></div>
-      <div class="field"><label>Visits included per month</label><input id="st-allowance" type="number" min="1" max="10000" value="${st.visitAllowance}" /></div>
-      ${dictationOn() ? `<div class="field"><label>Dictation pool rate (min per visit)</label><input id="st-fairuse" type="number" min="1" max="60" value="${st.fairUseMinutesPerVisit}" /></div>
-      <div class="field"><label>Hard stop per visit (min)</label><input id="st-maxdict" type="number" min="5" max="180" value="${st.maxDictationMinutesPerVisit}" /></div>` : ""}
+      <div class="field"><label>Dictation pool rate (min per visit)</label><input id="st-fairuse" type="number" min="1" max="60" value="${st.fairUseMinutesPerVisit}" /></div>
+      <div class="field"><label>Hard stop per visit (min)</label><input id="st-maxdict" type="number" min="5" max="180" value="${st.maxDictationMinutesPerVisit}" /></div>
     </div>
-    <div class="hint" style="margin:-4px 0 8px">Operator only — this is what the clinic is billed against.${dictationOn() ? " The hard stop is a runaway-microphone backstop, not a limit; set it well above any real visit." : ""}</div>` : ""}
+    <div class="hint" style="margin:-4px 0 8px">Operator only. The hard stop is a runaway-microphone backstop, not a limit; set it well above any real visit.</div>` : ""}
     ${dictationOn() ? `<div class="field" style="border-top:1px solid var(--border); padding-top:12px; max-width:320px">
       <label>Dictation language for this clinic</label>
       <select id="st-lang">
@@ -14598,7 +14902,7 @@ ${pricesCard(user)}
         <div style="margin-top:6px"><div class="field" style="margin-bottom:4px"><label>Login email</label><input data-email="${u.id}" type="email" autocapitalize="off" spellcheck="false" value="${esc(u.email || "")}" /></div></div>
         ${u.role === "admin" ? `<label style="display:flex; gap:8px; align-items:center; font-size:13px; margin-top:6px">
           <input type="checkbox" data-billing="${u.id}" ${S.canSetPrices(u) ? "checked" : ""} ${S.canSetPrices(user) ? "" : "disabled"}/>
-          Can set service prices</label>` : ""}
+          Can do billing and set its example amounts</label>` : ""}
         ${u.role !== "frontdesk" ? `<div class="field-row" style="margin-top:8px">
           <div class="field" style="margin-bottom:4px"><label>License number</label><input data-lic-num="${u.id}" value="${esc((u.license && u.license.number) || "")}" placeholder="e.g. PT-0012345" /></div>
           <div class="field" style="margin-bottom:4px"><label>Expires</label><input data-lic-exp="${u.id}" type="date" value="${esc((u.license && u.license.expires) || "")}" /></div>
@@ -14633,8 +14937,8 @@ ${pricesCard(user)}
             return `<tr>
               <td><b>${esc(c.code)}</b> ${esc(c.desc)}</td>
               <td class="num">${editable
-                ? `<input type="number" min="0" step="0.01" class="charge-num" data-price="${c.code}" value="${v == null ? "" : v}" placeholder="—" aria-label="Price for ${esc(c.code)} ${esc(c.desc)}" />`
-                : v == null ? `<span class="charge-na">no price</span>` : peso(v)}</td>
+                ? `<input type="number" min="0" step="0.01" class="charge-num" data-price="${c.code}" value="${v == null ? "" : v}" placeholder="—" aria-label="Hypothetical amount for ${esc(c.code)} ${esc(c.desc)}" />`
+                : v == null ? `<span class="charge-na">no amount</span>` : hypoPeso(v)}</td>
             </tr>`;
           }).join("")}
         </tbody></table>
@@ -14642,13 +14946,14 @@ ${pricesCard(user)}
 
     return `
 <div class="card">
-  <div class="ins-head"><h2>Service prices</h2></div>
+  <div class="ins-head"><h2>Billing amounts</h2><span class="chip warn">Hypothetical</span></div>
+  ${hypoNotice}
   <p style="font-size:12.5px; color:var(--muted); margin:0 0 10px">
-    What each code adds to a visit's subtotal, in pesos. A code left blank has no price and is left out of the subtotal rather than counted as free.
-    ${editable ? "Changing a price here affects notes written from now on — a signed note keeps the price it was signed at." : "Only an administrator with billing access can change these."}
+    What each code adds to a visit's example subtotal, in pesos. A code left blank has no amount and is left out of the subtotal rather than counted as free.
+    ${editable ? "Changing an amount here affects visits billed from now on — a visit already billed keeps the amount it was billed with." : "Only an administrator with billing access can change these."}
   </p>
   <div class="price-grid">${groups}</div>
-  ${editable ? `<button class="btn primary" id="pricesSave" style="margin-top:10px">Save prices</button>
+  ${editable ? `<button class="btn primary" id="pricesSave" style="margin-top:10px">Save example amounts</button>
     <span id="pricesMsg" style="font-size:12.5px; margin-left:8px"></span>` : ""}
 </div>`;
   }
@@ -14665,7 +14970,7 @@ ${pricesCard(user)}
       });
       S.updateSettings({ servicePrices: next }, user);
       const msg = document.getElementById("pricesMsg");
-      if (msg) { msg.style.color = "var(--muted)"; msg.textContent = `Saved — ${Object.keys(next).length} of ${CL.SERVICE_CODES.length} codes priced.`; }
+      if (msg) { msg.style.color = "var(--muted)"; msg.textContent = `Saved — ${Object.keys(next).length} of ${CL.SERVICE_CODES.length} codes have an example amount.`; }
     });
 
     document.getElementById("stSave").addEventListener("click", () => {
@@ -14690,17 +14995,12 @@ ${pricesCard(user)}
         patch.audioReview = document.getElementById("st-audio").checked;
         patch.audioReviewDays = Math.min(90, Math.max(1, Number(document.getElementById("st-audio-days").value) || 7));
       }
-      /* The plan controls render for the operator only, so read them only if
-         they are on the page — a clinic admin saving their opening hours must
-         not blank out the allowance they can't see. */
-      const plan = document.getElementById("st-plan");
-      if (plan) {
-        patch.planName = plan.value;
-        patch.visitAllowance = Math.max(1, Number(document.getElementById("st-allowance").value) || 130);
-        if (document.getElementById("st-fairuse")) {
-          patch.fairUseMinutesPerVisit = Math.min(60, Math.max(1, Number(document.getElementById("st-fairuse").value) || 10));
-          patch.maxDictationMinutesPerVisit = Math.min(180, Math.max(5, Number(document.getElementById("st-maxdict").value) || 30));
-        }
+      /* The dictation limits render for the operator only, so read them only
+         if they are on the page — a clinic admin saving their opening hours
+         must not reset limits they can't see. */
+      if (document.getElementById("st-fairuse")) {
+        patch.fairUseMinutesPerVisit = Math.min(60, Math.max(1, Number(document.getElementById("st-fairuse").value) || 10));
+        patch.maxDictationMinutesPerVisit = Math.min(180, Math.max(5, Number(document.getElementById("st-maxdict").value) || 30));
       }
       S.updateSettings(patch, user);
       render();
@@ -14942,7 +15242,7 @@ ${accessRequestsCard()}
             </div>`}</td>
         </tr>`).join("")}
       </tbody></table></div>
-      <div class="hint" style="margin-top:10px"><b>On hold</b> keeps every record and blocks sign-in until you switch it back on — the reversible option for a clinic pausing its subscription. <b>Delete</b> erases the clinic and its charts for good.</div>`;
+      <div class="hint" style="margin-top:10px"><b>On hold</b> keeps every record and blocks sign-in until you switch it back on — the reversible option for a clinic that is pausing. <b>Delete</b> erases the clinic and its charts for good.</div>`;
 
       list.querySelectorAll("[data-hold]").forEach((b) => b.addEventListener("click", () => holdClinic(b)));
       list.querySelectorAll("[data-del-clinic]").forEach((b) => b.addEventListener("click", () => confirmDeleteClinic(b)));

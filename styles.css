@@ -883,7 +883,7 @@ textarea:disabled, textarea[readonly] { resize: none; }
     radial-gradient(130% 80% at 12% 0%, rgba(15, 138, 128, 0.12), transparent 55%),
     radial-gradient(120% 70% at 100% 100%, rgba(109, 90, 224, 0.08), transparent 55%),
     linear-gradient(160deg, #ffffff, #f2f8f7 68%, #e9f3f1);
-  opacity: 0; transition: opacity 0.32s ease;
+  opacity: 0; transition: opacity 0.18s ease;
 }
 .splash.show { opacity: 1; }
 .splash.leaving { opacity: 0; }
@@ -892,30 +892,17 @@ textarea:disabled, textarea[readonly] { resize: none; }
   width: 96px; height: 96px; border-radius: 24px;
   display: grid; place-items: center;
   box-shadow: 0 18px 46px rgba(15, 30, 45, 0.18);
-  animation: splashPop 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  animation: splashPop 0.3s cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
 .splash-logo svg { width: 100%; height: 100%; }
 .splash-name { color: var(--ink); font-size: 22px; font-weight: 700; letter-spacing: 0.2px; }
 .splash-sub { color: var(--muted); font-size: 13px; margin-top: -4px; }
-.splash-bar {
-  margin-top: 10px; width: 168px; height: 3px; border-radius: 3px;
-  background: rgba(15, 138, 128, 0.16); overflow: hidden;
-}
-.splash-bar span {
-  display: block; height: 100%; width: 40%; border-radius: 3px;
-  background: var(--brand-grad-tv);
-  animation: splashSlide 1.15s ease-in-out infinite;
-}
 @keyframes splashPop {
   from { opacity: 0; transform: scale(0.86) translateY(6px); }
   to { opacity: 1; transform: none; }
 }
-@keyframes splashSlide {
-  0% { transform: translateX(-120%); }
-  100% { transform: translateX(320%); }
-}
 @media (prefers-reduced-motion: reduce) {
-  .splash-logo, .splash-bar span { animation: none; }
+  .splash-logo { animation: none; }
 }
 .login-user {
   display: flex; align-items: center; gap: 11px; width: 100%;
@@ -1235,6 +1222,7 @@ mark.hl.strong { background: var(--hl-strong); font-weight: 600; }
 .doc-progress .doc-tag, .doc-tag.doc-progress { background: var(--dt-progress); }
 .doc-discharge .doc-tag, .doc-tag.doc-discharge { background: var(--dt-discharge); }
 .doc-title-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.doc-end { display: flex; justify-content: flex-end; margin-top: 28px; padding-top: 16px; border-top: 1px solid var(--border); }
 .doc-head { border-left: 4px solid var(--border); padding-left: 14px; border-radius: 2px; }
 .doc-head.doc-eval { border-left-color: var(--dt-eval); }
 .doc-head.doc-daily { border-left-color: var(--dt-daily); }
@@ -1392,10 +1380,15 @@ a.stat-tile:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--bo
   width: min(420px, 92vw); height: 100%;
   display: flex; flex-direction: column;
   background: var(--panel); border-right: 1px solid var(--border);
-  box-shadow: 0 0 48px rgba(0, 0, 0, 0.28);
-  transform: translateX(-100%); transition: transform 0.24s cubic-bezier(0.4, 0.9, 0.3, 1);
+  transform: translateX(-100%); visibility: hidden;
+  transition: transform 0.24s cubic-bezier(0.4, 0.9, 0.3, 1), box-shadow 0.24s ease, visibility 0s 0.24s;
 }
-.assistant-drawer.open { transform: translateX(0); }
+/* the shadow comes with the drawer: parked off-screen, its 48px still reached
+   back onto the page as a grey band. Hidden, its buttons are out of Tab's reach too */
+.assistant-drawer.open {
+  transform: translateX(0); visibility: visible; transition-delay: 0s;
+  box-shadow: 0 0 48px rgba(0, 0, 0, 0.28);
+}
 .assistant-drawer-head {
   display: flex; align-items: center; justify-content: space-between;
   padding: 14px 16px; border-bottom: 1px solid var(--border); flex: none;
@@ -2659,9 +2652,13 @@ table.bill-table td { vertical-align: middle; overflow: hidden; }
   .sidebar .brand-text span { font-size: 9px; letter-spacing: 2px; }
   .sidebar .spacer { display: none; }
   /* in the top bar the pin is a compact pill: type, bar, count */
-  .note-pin { flex: none; flex-direction: row; align-items: center; gap: 6px; margin: 0; padding: 6px 9px; border-radius: 999px; }
+  .note-pin { flex: 0 1 auto; min-width: 0; flex-direction: row; align-items: center; gap: 6px; margin: 0; padding: 6px 9px; border-radius: 999px; }
   .note-pin .np-name { display: none; }
-  .note-pin .np-track { width: 40px; flex: none; }
+  .note-pin .np-row { min-width: 0; }
+  .note-pin .np-track { width: 40px; flex: 0 1 auto; min-width: 0; }
+  /* Back never gives up its 44px: the brand block used to shrink under it and
+     the pill slid over Back's right edge. The pill gives way instead. */
+  .sidebar .brand:has(.nav-back) { min-width: 44px; }
   /* the logo alone says whose app this is while the pill needs the room;
      when Back AND the note pill share a narrow phone bar, Back compacts to its 44px arrow */
   .sidebar:has(.note-pin:not([hidden])) .brand-text { display: none; }
@@ -2738,6 +2735,11 @@ table.bill-table td { vertical-align: middle; overflow: hidden; }
   /* on phones the compact top-bar dot stands in for the corner badge */
   #syncBadge { display: none !important; }
 }
+/* narrow phones: the pill keeps what it is for, the count. The note's type is
+   in the heading right below it. */
+@media (max-width: 420px) { .note-pin .np-head { display: none; } }
+@media (max-width: 350px) { .note-pin .np-track { display: none; } }
+
 
 /* modal becomes a bottom sheet on phones — thumb-reachable, native feel */
 @media (max-width: 560px) {
@@ -2935,29 +2937,6 @@ html:has(.scan-page), html:has(.scan-page) body { overflow-x: clip; }
 .dict-total b { color: var(--ink); }
 .dict-total .hint { font-size: 11.5px; }
 
-.allowance { margin-bottom: 16px; }
-.allowance-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
-.allowance-head h2 { margin: 0; }
-.allowance-head .sub { font-size: 12.5px; color: var(--muted); margin-top: 3px; }
-.allowance-count { text-align: right; line-height: 1.15; white-space: nowrap; }
-.allowance-count b { display: block; font-size: 27px; font-variant-numeric: tabular-nums; }
-.allowance-count span { font-size: 12px; color: var(--muted); }
-.allowance-count.good b { color: var(--good); }
-.allowance-count.warn b { color: var(--review-ink); }
-.allowance-count.bad b { color: var(--danger); }
-
-.allowance-bar { height: 8px; border-radius: 99px; background: var(--border); overflow: hidden; margin: 12px 0 14px; }
-.allowance-fill { height: 100%; border-radius: 99px; transition: width .3s ease; }
-.allowance-fill.good { background: var(--good); }
-.allowance-fill.warn { background: var(--warn); }
-.allowance-fill.bad { background: var(--danger); }
-
-.allowance-stats { display: flex; gap: 26px; flex-wrap: wrap; }
-.allowance-stats div { line-height: 1.25; }
-.allowance-stats b { display: block; font-size: 17px; font-variant-numeric: tabular-nums; }
-.allowance-stats span { font-size: 11.5px; color: var(--muted); }
-.allowance-note { margin-top: 13px; padding-top: 11px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted); line-height: 1.5; }
-
 /* ---- per-patient dictation history (a scheduling hint, in "At a glance") ---- */
 /* Stacked, not inline: an open <details> inside a table cell reflows the
    summary line around its own expanded body, which dropped the headline figure
@@ -2976,74 +2955,12 @@ html:has(.scan-page), html:has(.scan-page) body { overflow-x: clip; }
 .dict-hist-secs { font-variant-numeric: tabular-nums; }
 .dict-hist-foot { margin-top: 6px; font-size: 11px; color: var(--muted); line-height: 1.45; white-space: normal; }
 
-/* two plan meters, each in its own unit (visits / dictation minutes) */
-.meter { margin-top: 15px; }
-.meter:first-of-type { margin-top: 14px; }
-.meter-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
-.meter-head > span { font-size: 12px; letter-spacing: .07em; text-transform: uppercase; color: var(--muted); font-weight: 620; }
-.meter-head b { font-size: 17px; font-variant-numeric: tabular-nums; }
-.meter-head b.good { color: var(--good); }
-.meter-head b.warn { color: var(--review-ink); }
-.meter-head b.bad { color: var(--danger); }
-.meter-head b span { font-size: 12.5px; font-weight: 500; color: var(--muted); }
-.meter-foot { margin-top: 5px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
-
 /* The demo-clinic switch is a rail entry now (see .nav-utility), so it needs no
    box of its own — only the disabled state while its request is in flight. */
 .demo-trigger:disabled, .bug-trigger:disabled { opacity: .6; cursor: default; }
 
-/* ---- Landing: pricing ----------------------------------------------------
-   Four rungs read side by side so the per-visit rate can be compared at a
-   glance — that column is the one a clinic owner checks against their own
-   book, and it has to fall at every step or the ladder punishes growing. */
+/* ---- Landing: header actions ---- */
 .lp-nav-actions { display: flex; align-items: center; gap: 16px; }
-.lp-nav-link {
-  font-size: 14px; font-weight: 600; color: var(--muted); text-decoration: none;
-  /* a <button> for routing reasons (see app.js), styled as the link it reads as */
-  background: none; border: 0; padding: 0; cursor: pointer; font-family: inherit;
-}
-.lp-nav-link:hover { color: var(--accent); }
-
-.lp-pricing { padding: 48px 0 8px; }
-.lp-pricing-lead { max-width: 60ch; margin: -20px auto 30px; text-align: center; color: var(--muted); font-size: 15px; line-height: 1.6; }
-
-.lp-tiers { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; align-items: stretch; }
-.lp-tier {
-  position: relative; display: flex; flex-direction: column; gap: 5px;
-  border: 1px solid var(--border); border-radius: 14px; padding: 20px 18px 18px;
-  background: var(--panel);
-}
-.lp-tier.featured { border-color: var(--accent); box-shadow: 0 6px 24px rgba(15, 138, 128, .13); }
-.lp-tier-flag {
-  position: absolute; top: -10px; left: 18px; padding: 2px 9px; border-radius: 99px;
-  background: var(--accent); color: var(--accent-ink);
-  font-size: 10.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase;
-}
-.lp-tier-name { font-size: 13px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; color: var(--muted); }
-.lp-tier-price { font-size: 27px; font-weight: 700; letter-spacing: -0.5px; font-variant-numeric: tabular-nums; }
-.lp-tier-price span { font-size: 13px; font-weight: 500; color: var(--muted); letter-spacing: 0; }
-.lp-tier-visits { font-size: 13.5px; color: var(--ink); }
-.lp-tier-rate { font-size: 12.5px; color: var(--accent); font-weight: 600; font-variant-numeric: tabular-nums; }
-.lp-tier-who { margin-top: 8px; padding-top: 10px; border-top: 1px solid var(--border); font-size: 12.5px; color: var(--muted); line-height: 1.5; }
-
-.lp-price-notes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-top: 22px; }
-.lp-price-note { font-size: 12.5px; color: var(--muted); line-height: 1.6; }
-.lp-price-note b { color: var(--ink); }
-.lp-price-foot { margin-top: 18px; text-align: center; font-size: 12px; color: var(--muted); }
-
-@media (max-width: 900px) {
-  .lp-tiers { grid-template-columns: repeat(2, 1fr); }
-  .lp-price-notes { grid-template-columns: 1fr; gap: 12px; }
-}
-@media (max-width: 560px) {
-  .lp-tiers { grid-template-columns: 1fr; }
-  /* The link stays on a phone. Hiding it left the price list reachable only by
-     scrolling past four sections, and a clinic owner checking cost on a phone
-     is the likeliest way this page gets read at all. It fits: measured at
-     375px there is room to spare and the header does not wrap. */
-  .lp-nav-actions { gap: 11px; }
-  .lp-nav-link { font-size: 13.5px; }
-}
 
 /* ---- what fills itself, and what needs the therapist -----------------
    An empty box that dictation is about to fill and an empty box waiting for
@@ -3867,6 +3784,9 @@ body.recording-docked #syncBadge { bottom: 84px !important; }
 .pin-move-bar .btn-link { min-height: 36px; }
 @media (pointer: coarse) { .utt-point .utt-del { width: 44px; height: 44px; } }
 .vt-noprice { color: var(--review-ink); font-size: 12.5px; }
+/* billing amounts are made-up examples for now, and say so beside the figure */
+.hypo-notice { margin: 8px 0 14px; }
+.hypo-tag { display: inline-block; margin-left: 5px; padding: 1px 6px; border-radius: 99px; background: var(--review-soft); color: var(--review-ink); font-size: 10.5px; font-weight: 600; vertical-align: 1px; }
 
 /* =====================================================================
    Feel layer (feel.js): page transitions, the Sign & lock seal.
@@ -4142,6 +4062,119 @@ kbd {
 }
 .doc-jump:hover { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
 .doc-jump-asst { margin-left: auto; border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); color: var(--accent); background: var(--accent-soft); }
+
+/* ---- a draft note, step by step (phone) ----
+   .stepped is set by applySteps() in app.js, only at phone width. */
+.step-bar, .steps-review, .doc-steps-on { display: none; }
+@media (max-width: 720px) { .doc-page:not(.stepped) .doc-steps-on { display: inline-flex; border-color: var(--accent); color: var(--accent); } }
+
+.stepped [data-step]:not(.on-step), .stepped .doc-guide-card, .stepped #signBtn,
+.stepped .doc-jump:not(.doc-jump-asst), .stepped .doc-head .sub { display: none; }
+.stepped .steps-review { display: block; }
+/* one compact line on top of every step: which note this is, and Ask AI */
+.stepped { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 10px; align-items: start; }
+.stepped > * { grid-column: 1 / -1; }
+.stepped > .doc-head { grid-column: 1; grid-row: 1; margin: 0 0 12px; display: block; }
+.stepped > .doc-jumpbar { grid-column: 2; grid-row: 1; margin: 0; padding: 0; }
+.stepped .doc-head h1 { font-size: 17px; line-height: 1.25; }
+.stepped .doc-head .page-actions { margin-top: 10px; }
+.stepped .doc-head .page-actions:not(:has(.on-step)) { display: none; }
+.stepped .doc-jump-asst { min-height: 40px; }
+.stepped .steps-review, .stepped #insightsCard { margin: 0; }
+.stepped .doc-end { justify-content: flex-start; margin-bottom: 18px; } /* never above Sign, which is bottom right */
+.stepped .doc-layout { margin: 0; }
+.stepped #insightsCard, .stepped .steps-review + .doc-layout:has(.on-step) { margin-top: 14px; }
+/* the section is the page now: its number and its fold arrow have nothing to do */
+.stepped .doc-group-step, .stepped .doc-group-chev { display: none; }
+.stepped .doc-group > summary { cursor: default; }
+.stepped .doc-group-title { font-size: 17px; }
+.stepped .doc-group-title small { font-size: 13px; }
+.stepped .doc-group-title:focus { outline: none; }
+.stepped .doc-fields textarea[data-field] { min-height: 132px; }
+.stepped .doc-group-body:has(.field ~ .field) textarea[data-field] { min-height: 92px; } /* several boxes: fit the screen */
+
+.shell:has(.stepped) .tabbar { display: none; }
+.stepped .step-bar {
+  display: grid; grid-template-columns: 52px minmax(0, 1fr) minmax(104px, auto); gap: 8px; align-items: stretch;
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 40;
+  padding: 8px 12px calc(8px + env(safe-area-inset-bottom));
+  background: var(--side-bg); border-top: 1px solid var(--side-border); box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.28);
+}
+html.kb-open .stepped .step-bar { position: relative; z-index: 1; box-shadow: none; margin: 16px calc(-1 * var(--content-pad-x, 16px)) 0; }
+html.vt-on .stepped .step-bar { view-transition-name: chrome-tabs; }
+.step-bar button { font: inherit; cursor: pointer; min-height: 52px; border-radius: 13px; border: 1px solid transparent; color: var(--side-fg); background: none; }
+.step-prev { display: grid; place-items: center; border-color: var(--side-border) !important; background: color-mix(in srgb, #fff 10%, transparent) !important; }
+.step-prev svg { width: 22px; height: 22px; }
+.step-prev:disabled { opacity: 0.3; }
+.step-now { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-width: 0; padding: 4px; }
+.step-label { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 700; line-height: 1.15; color: #fff; }
+.step-dots { display: flex; gap: 3px; width: 100%; max-width: 132px; }
+.step-dots i { flex: 1; height: 4px; border-radius: 4px; background: color-mix(in srgb, #fff 22%, transparent); }
+.step-dots i.tone-good { background: #2fb3a6; }
+.step-dots i.tone-warn { background: var(--review); }
+.step-dots i.here { box-shadow: 0 0 0 1.5px #fff; }
+.step-count { font-size: 11px; line-height: 1.1; color: var(--side-sub); }
+.step-bar .step-next { padding: 0 18px; font-size: 16px; font-weight: 700; color: #fff; background: linear-gradient(180deg, #17919c, #0e7c86); }
+
+.step-rows { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.step-row {
+  display: flex; align-items: center; gap: 11px; width: 100%; min-height: 48px; padding: 8px 12px; text-align: left;
+  font: inherit; color: var(--ink); cursor: pointer; border: 1px solid var(--border); border-radius: 12px; background: var(--panel);
+}
+.step-row.here { border-color: var(--accent); background: var(--accent-soft); }
+.step-num { flex: none; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font-size: 12.5px; font-weight: 700; color: var(--muted); background: var(--hover); }
+.step-num.tone-good { color: var(--good-ink, var(--good)); background: var(--good-soft); }
+.step-name { flex: 1; min-width: 0; font-weight: 600; font-size: 15px; }
+.step-chev { color: var(--muted); }
+.steps-sum { margin: 2px 0 12px; font-size: 13.5px; color: var(--muted); }
+
+/* the new section comes in from the side it lies on */
+.step-fwd .on-step { animation: step-in-right 0.2s var(--vt-ease) both; }
+.step-back .on-step { animation: step-in-left 0.2s var(--vt-ease) both; }
+@keyframes step-in-right { from { transform: translateX(28px); opacity: 0; } }
+@keyframes step-in-left { from { transform: translateX(-28px); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .step-fwd .on-step, .step-back .on-step { animation: none; } }
+
+/* ---- the phone's Home: the next patient, then the day ---- */
+.page-head + .dash-scope { margin-bottom: 14px; }
+.today { display: grid; gap: 14px; margin: 0 0 18px; }
+.today:focus { outline: none; }
+.today > .card { margin: 0; }
+.nx { padding: 16px; }
+.nx-lead { border-top: 4px solid var(--accent); box-shadow: 0 8px 24px color-mix(in srgb, var(--accent) 16%, transparent); }
+.nx-when { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 14px; color: var(--muted); }
+.nx-when b { color: var(--accent); }
+.nx .nx-name { margin: 4px 0 2px; font-size: 23px; line-height: 1.2; overflow-wrap: anywhere; }
+.nx-sub { font-size: 14px; color: var(--muted); }
+.nx-know { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 8px; font-size: 14px; line-height: 1.4; }
+.nx-know li { padding-left: 10px; border-left: 3px solid var(--border); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.nx-know .nx-care { border-left-color: var(--danger); -webkit-line-clamp: 5; }
+.nx-know .nx-care b { color: var(--danger); }
+.nx-know .nx-due { border-left-color: var(--review); }
+.nx-acts { display: flex; gap: 8px; margin-top: 14px; }
+.nx-acts .btn { min-height: 48px; justify-content: center; font-size: 15px; }
+.nx-acts .btn.primary { flex: 1; }
+.nx-acts .btn:not(.primary) { padding-inline: 18px; }
+.td { --qc: var(--q-visits); padding: 14px 8px 8px; }
+.td-head { display: flex; align-items: center; gap: 8px; padding: 0 8px 6px; }
+.td .td-head h2 { margin: 0; font-size: 15px; }
+.td-rows { list-style: none; margin: 0; padding: 0; }
+.td-rows li + li { border-top: 1px solid var(--border); }
+.td-row {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 54px; padding: 8px; text-align: left; text-decoration: none;
+  font: inherit; color: var(--ink); cursor: pointer; border: 0; border-radius: 10px; background: none;
+}
+.td-row.here { background: var(--accent-soft); }
+.td-row.past .td-time, .td-row.past .td-main { opacity: 0.72; }
+.td-time { flex: none; width: 66px; font-size: 13px; font-weight: 600; }
+.td-main { flex: 1; min-width: 0; }
+.td-main b { display: block; font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+.td-main small { display: block; font-size: 12.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.td-row .chip { flex: none; }
+.stat-tiles.three { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.three .stat-tile { padding: 12px; }
+.three .stat-ico { display: none; }
+.three .stat-num { font-size: 24px; }
 
 /* ---- Dashboard onboarding checklist & schedule update banners ---- */
 .onboard-card { border-left: 4px solid var(--accent); margin-bottom: 14px; }
