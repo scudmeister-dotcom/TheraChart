@@ -259,6 +259,9 @@ test.describe("dictation paused", () => {
 
     // kept across a reload; arrow keys move a focused grip; Reset goes back
     await page.reload();
+    // the page draws once from the device and again when the server has answered;
+    // focus taken in between would be lost with the first drawing
+    await page.waitForFunction(() => window.TheraSync && window.TheraSync.ai);
     await expect(page.locator("#q-drafts .q-item").first().locator(".q-main")).toHaveText(second);
     await page.locator("#q-drafts [data-qgrip]").first().focus();
     await page.keyboard.press("ArrowDown");
@@ -278,6 +281,12 @@ test.describe("dictation paused", () => {
     await page.evaluate(() => window.scrollTo(0, 0));
     await page.locator('[data-qjump="drafts"]').click();
     await expect(page.locator("#q-drafts")).toBeInViewport();
+    // …and it does when the page is still moving as it is tapped, as under a thumb
+    await page.evaluate(() => {
+      window.scrollTo(0, 30);
+      [...document.querySelectorAll('[data-qjump="follow"]')].pop().click();
+    });
+    await expect(page.locator("#q-follow")).toBeInViewport();
     // the whole list is shown, nothing held back behind "Show all"
     await expect(page.locator("#q-drafts .q-more", { hasText: "Show all" })).toHaveCount(0);
   });
@@ -470,6 +479,8 @@ test.describe("dictation paused", () => {
     const row = page.locator(".vt-item", { has: page.locator(`a[href="#/doc/${docId}"]`) });
     await expect(row).toContainText("50 min");
     await expect(row).toContainText("08:00–08:50");
+    // the amounts are made up for now, and the page says so
+    await expect(page.locator(".hypo-notice")).toContainText("not real prices");
     // the manager bills it right here: open the row, add a code, set units
     await page.locator(`[data-vtopen="${docId}"]`).click();
     await expect(page.locator(`#vb-${docId}`)).toContainText("50 min");
@@ -480,6 +491,8 @@ test.describe("dictation paused", () => {
     expect(bill.charges).toHaveLength(1);
     expect(bill.charges[0].units).toBe(2);
     expect(bill.by).toBe("u-grace");
+    await expect(page.locator(`#vb-${docId} .vb-sub`)).toContainText("Hypothetical subtotal");
+    await expect(page.locator(`[data-vtopen="${docId}"] .hypo-tag`)).toHaveText("example");
     await page.locator("[data-vbclose]").click();
     await expect(page.locator(`[data-vtopen="${docId}"]`)).toContainText(bill.charges[0].code);
 
@@ -488,6 +501,21 @@ test.describe("dictation paused", () => {
     await expect(page.locator(`[data-vtopen="${docId}"]`)).toHaveCount(0);
     await page.locator('[data-vtshow="untimed"]').click();
     await expect(page.locator(`[data-vtopen="${docId}"]`)).toHaveCount(0);
+  });
+
+  test("Facility Admin shows no plan or pricing, and marks billing amounts hypothetical", async ({ page }) => {
+    await signIn(page, "grace@therachart.demo");
+    await page.goto("/#/facility");
+    await expect(page.getByRole("heading", { name: "Billing amounts" })).toBeVisible();
+    await expect(page.locator(".hypo-notice")).toContainText("Hypothetical amounts");
+    await expect(page.locator("#view")).not.toContainText(/your plan|plan usage|overage|beyond the plan|service prices/i);
+    // saving opening hours still works with the plan controls gone
+    await page.locator("#st-prog").fill("7");
+    await page.locator("#stSave").click();
+    expect(await page.evaluate(() => window.TheraStore.settings().progressEvery)).toBe(7);
+    await page.locator("#st-prog").fill("5");
+    await page.locator("#stSave").click();
+    await waitForSync(page);
   });
 
   test("every dashboard section folds, and stays folded", async ({ page }) => {

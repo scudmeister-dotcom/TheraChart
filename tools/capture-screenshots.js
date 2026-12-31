@@ -393,7 +393,7 @@ const SHOTS = [
   {
     file: null, theme: "dark", as: "u-grace",
     marketing: { file: "6-staff-management-and-consent.png",
-      title: "Staff, licences and the clinic's plan", sub: "Expired licences block signing automatically · usage and allowance in one place" },
+      title: "Staff, licences and clinic settings", sub: "Expired licences block signing automatically · opening hours and staff in one place" },
     async act(page) { await goHash(page, "#/facility"); await sleep(500); },
   },
 ];

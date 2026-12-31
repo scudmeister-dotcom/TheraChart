@@ -41,6 +41,23 @@ Start the local server with demo accounts enabled:
 - [ ] **Dark Mode & Idle Screen-Lock**: Open **My Profile** → switch **Light / Dark / System** (reload to confirm persistence); test **Auto-lock** selector and click **Lock screen now** → unlock returns you with drafts untouched.
 - [ ] **Scan Documents**: Open **Scan documents** → smooth tab transition; clicking **Start over** uses the accessible in-app modal (never a browser `confirm()` popup); photographed pages restore after refresh and preview side-by-side in import review.
 
+- [ ] **Phone Basics** (on a real phone — a desktop browser can't show the swipe or the keyboard):
+  - Dashboard → a patient → a note. Tap **Back** twice, then use the phone's own Back: the chart must not reopen.
+  - Open any pop-up (search, **Copy from last visit**, **⤢ Add multiple**) and use the phone's own Back: only the pop-up closes.
+  - **Edit info** → change something → phone's Back: it asks before dropping the change.
+  - **Delete draft** is at the very end of the note, never next to **Sign**.
+- [ ] **Today** (phone; Home, with visits booked today):
+  - The next patient is on top with the time left, precautions and last visit's plan. Leave it open: the minutes count down, and the next patient takes over when a slot ends or a note is signed.
+  - **Start daily note** opens a new note; going straight back leaves nothing behind.
+  - **Whole clinic** shows a colleague's visit with **Open chart**, not a note button.
+  - As **Ana** (front desk): **Check in**, then **Undo**; tap a visit in the list to mark a no-show.
+- [ ] **Step-by-step Notes** (on a real phone, a draft note of each type):
+  - **Next** walks Findings → each section → **Finish & sign**; the middle of the bar lists every step with what is done or empty.
+  - Tap a text box: the full-screen editor's **Next ›** goes to the following box with the keyboard still up, then to the next step.
+  - Leave the note halfway, or let the phone sleep, and come back: same step.
+  - **Finish & sign** lists what is empty; tap one to go back to it. Then **Sign**: the whole note shows, locked.
+  - List → **Show the whole note on one page**; the **Step by step** chip brings the steps back.
+
 ### B. Admin / Front Desk Flow — Sign in as **Grace Lim, PT (Admin)** (`grace@therachart.demo`) or **Ana Dela Cruz** (`ana@therachart.demo`)
 - [ ] **Calendar Week View**: Open **Calendar** → toggle **Day | Week** to view the 7-day provider schedule; click any day header to return to Day view.
 - [ ] **Appointment Lifecycle Statuses**: Click any appointment → switch status between **Booked**, **Checked in**, **Completed**, and **No-show** → badge updates and persists across reload.
@@ -56,7 +73,7 @@ Start the local server with demo accounts enabled:
 - [ ] Run automated checks:
   ```bash
   npm test          # 38/38 unit test suites (including test/reliability-clinical.test.js)
-  npm run e2e       # 79/79 Playwright browser E2E tests (including e2e/reliability-clinical.spec.js and e2e/review-fixes.spec.js)
+  npm run e2e       # 126/126 Playwright browser E2E tests (including e2e/reliability-clinical.spec.js and e2e/review-fixes.spec.js)
   ```
 
 ---
@@ -64,4 +81,4 @@ Start the local server with demo accounts enabled:
 ## 3. Architectural & Product Constraints (`NOTES.md`)
 - Keep the short-term `localStorage` approach while Cloud SQL Postgres is paused.
 - Keep all deliberate `NOTES.md` decisions intact (no HIPAA/RA 10173/NPC/DPO legal wording in product UI; no copyrighted outcome-measure item text; dictation stays paused unless `THERACHART_DICTATION=1`; keep the 3 legacy local-reviewer attestation strings in `app.js`).
-- Keep `index.html`, `server.js` (`CLIENT_FILES`), and `sw.js` (`SHELL`) in sync (enforced by `test/assets.test.js`). Current `sw.js` cache: `therachart-v40`.
+- Keep `index.html`, `server.js` (`CLIENT_FILES`), and `sw.js` (`SHELL`) in sync (enforced by `test/assets.test.js`). Current `sw.js` cache: `therachart-v41`.

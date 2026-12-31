@@ -13,7 +13,7 @@
    they run in seconds and never flake. */
 
 const { test, expect } = require("@playwright/test");
-const { signIn } = require("./helpers.js");
+const { signIn, waitForSync } = require("./helpers.js");
 
 /** The clinic name as shown in the dashboard subtitle (not the splash). */
 const clinicSubtitle = (page) => page.locator(".sub").first();
@@ -177,8 +177,8 @@ test.describe("TheraChart", () => {
 
   /* The delete dialog quotes what a draft has already spent. It used to name
      both halves unconditionally — "0 min of dictation and 1 AI pass" — which
-     says a microphone was open when none ever was, in the one dialog whose
-     whole job is to be believed about a bill. */
+     says a microphone was open when none ever was. It says nothing about money:
+     the app shows no prices for now. */
   test("the delete dialog names only what was actually spent", async ({ page }) => {
     await signIn(page, "maria@therachart.demo");
 
@@ -197,10 +197,9 @@ test.describe("TheraChart", () => {
     await expect(dialog).toContainText("1 AI pass");
     await expect(dialog).not.toContainText("0 min");
     await expect(dialog).not.toContainText("dictation");
-    // one thing spent, so the follow-on is singular
-    await expect(dialog).toContainText("That was charged");
+    await expect(dialog).not.toContainText(/charged|bill|refund|cost|plan usage/i);
 
-    // and with both, it names both and goes plural again
+    // and with both, it names both
     await page.locator("#modalRoot button", { hasText: "Keep it" }).click();
     await store(page, (id) => {
       const S = window.TheraStore;
@@ -210,7 +209,7 @@ test.describe("TheraChart", () => {
     await page.locator("button", { hasText: "Delete draft" }).first().click();
     await expect(dialog).toContainText("of dictation");
     await expect(dialog).toContainText("1 AI pass");
-    await expect(dialog).toContainText("Both were charged");
+    await expect(dialog).not.toContainText(/charged|bill|refund|cost|plan usage/i);
   });
 
   test("signing a note locks it", async ({ page, request }) => {
@@ -289,6 +288,9 @@ test.describe("TheraChart", () => {
     // and the account can document again
     const canDoc = await store(page, () => window.TheraStore.canDocument(window.TheraStore.currentUser()));
     expect(canDoc, "a licensed admin should be able to create clinical documents").toBe(true);
+    // closing the page now could leave the server with the removal and not the
+    // new license: Grace would write no notes in any test after this one
+    await waitForSync(page);
   });
 
   test("a Google account is asked to confirm with Google, not for a password", async ({ page }) => {

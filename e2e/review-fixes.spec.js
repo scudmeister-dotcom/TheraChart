@@ -159,7 +159,7 @@ test.describe("PR #21 review fixes", () => {
     await page.waitForTimeout(300); // colour transition
     const color = await submit.evaluate((el) => getComputedStyle(el).color);
     expect(color).not.toBe("rgb(255, 255, 255)");
-    await page.goBack();
+    await page.evaluate(() => { location.hash = "#/patients"; }); // Back only closes it: see phone-basics.spec.js
     await expect(page.locator("#focusEdBackdrop")).toHaveCount(0);
     expect(await page.evaluate(() => document.body.classList.contains("focus-ed-open"))).toBe(false);
   });
